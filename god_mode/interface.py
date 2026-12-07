@@ -204,8 +204,9 @@ class BazoShoGUI:
         try:
             self.multiverse.advance_world(self.multiverse.active_id)
             self.update_canvas()
-            self.update_stats()
             self.loop_errors = 0
+            self.status_message = ""
+            self.update_stats()
         except Exception as exc:  # noqa: BLE001 - keep the UI alive, report the error
             self.loop_errors = getattr(self, "loop_errors", 0) + 1
             LOGGER.exception("simulation tick failed (%d in a row)", self.loop_errors)

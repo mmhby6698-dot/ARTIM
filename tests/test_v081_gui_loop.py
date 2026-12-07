@@ -59,6 +59,7 @@ class GuiLoopTests(unittest.TestCase):
             self.run_loop(stub)
         self.run_loop(stub)
         self.assertEqual(stub.loop_errors, 0)
+        self.assertEqual(stub.status_message, "")
         self.assertTrue(stub.is_running)
 
     def test_repeated_errors_pause_cleanly(self):
