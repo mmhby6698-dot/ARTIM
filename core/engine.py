@@ -15,6 +15,7 @@ from cognition.registry import architecture_from_dict, architecture_types, creat
 from cognition.species import SpeciesRegistry, species_signature
 from core.champions import ChampionMixin
 from core.config import load_config
+from core.open_evolution import OpenEvolutionMixin, resolve_open_seed
 from core.paths import resolve_path
 from core.laws import WorldLaws
 from core.sandbox import Sandbox
@@ -29,13 +30,18 @@ from world.environment import Environment
 from world.physics import Physics
 
 
-class SimulationEngine(ChampionMixin):
+class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
     def __init__(self, config_path="config.json", seed=None, archive=None, config_overrides=None):
         self.config_path = config_path
         self.config = load_config(config_path)
         if config_overrides:
             self.config.update(config_overrides)
         self.laws = WorldLaws(config_path)
+        # v0.11: an open-evolution world gets a fresh random seed unless one is
+        # given explicitly or fixed in config (``open_seed``). It is recorded.
+        if str(self.config.get("evolution_mode", "classic")).lower() == "open":
+            seed = resolve_open_seed(self.config, seed)
+        self.seed = seed
         self.rng = random.Random(seed)
         # The world layout gets its own private stream so identical seeds
         # reproduce the same world without shifting the evolution stream.
@@ -85,6 +91,8 @@ class SimulationEngine(ChampionMixin):
 
         # v0.10: champions, rebirth after extinction, species colours
         self._init_champions()
+        # v0.11: open-ended evolution mode (single founder, no goal)
+        self._init_open_evolution()
 
         self.initialize_world()
 
@@ -115,6 +123,9 @@ class SimulationEngine(ChampionMixin):
         self.rebirths = 0
         self.best_ever = None
         self.env.spawn_resources(count=self._int_config("initial_resources", 40))
+        if getattr(self, "open_mode", False):
+            self._open_initialize()
+            return
         founders = self._founder_types()
         for index in range(self._int_config("initial_organisms", 10)):
             self.spawn_organism(
@@ -135,17 +146,21 @@ class SimulationEngine(ChampionMixin):
         known = set(architecture_types())
         return [str(name) for name in mix if str(name) in known]
 
-    def spawn_organism(self, x, y, arch_type=None, energy=None, architecture=None, origin="created"):
+    def spawn_organism(self, x, y, arch_type=None, energy=None, architecture=None, origin="created",
+                       parents=None, generation=None):
         """Create an organism, optionally with a specific cognitive architecture."""
+        parents = [str(item) for item in (parents or []) if item]
         if energy is None:
             energy = self._float_law("organism_start_energy", 100)
         if architecture is None and arch_type:
             architecture = create_architecture(arch_type, limits=self.limits)
-        arch_origin = {"origin": str(origin), "parents": [], "tick": self.tick_count}
+        arch_origin = {"origin": str(origin), "parents": list(parents), "tick": self.tick_count}
         organism = Organism(
             x=x,
             y=y,
             energy=energy,
+            generation=1 if generation is None else int(generation),
+            parents=parents,
             architecture=architecture,
             limits=self.limits,
             metabolic_cost=int(round(self._float_law("energy_depletion_rate", 2))),
@@ -161,7 +176,7 @@ class SimulationEngine(ChampionMixin):
         if self.mutation_self_adaptive:
             organism.mutation_rate = self._float_law("mutation_rate", 0.2)
         self.organisms.append(organism)
-        self._register_birth(organism, parents=[], method=str(origin))
+        self._register_birth(organism, parents=parents, method=str(origin))
         return organism
 
     # --------------------------------------------------------------- objects
@@ -220,6 +235,9 @@ class SimulationEngine(ChampionMixin):
         survivors = []
         threshold = self._float_law("reproduction_energy_threshold", 150)
         mutation_rate = self._float_law("mutation_rate", 0.2)
+        open_mode = getattr(self, "open_mode", False)
+        if open_mode:
+            mutation_rate = self._open_mutation_rate()
 
         for organism in list(self.organisms):
             if not organism.alive:
@@ -235,11 +253,14 @@ class SimulationEngine(ChampionMixin):
                 self._record_error(organism, summary)
                 self._archive(organism, error=summary)
                 continue
+            if open_mode:
+                self._open_brain_tax(organism)
 
             if (
                 organism.alive
                 and len(self.organisms) + len(new_organisms) < self.max_organisms
                 and EvolutionSystem.can_reproduce(organism, threshold)
+                and (not open_mode or self._open_may_reproduce(organism))
             ):
                 child, error = Sandbox.execute_safely(
                     EvolutionSystem.reproduce,
@@ -278,7 +299,8 @@ class SimulationEngine(ChampionMixin):
         self.organisms = survivors + new_organisms
         self.lineage_events = self.lineage_events[-500:]
 
-        self._multi_parent_reproduction(threshold, mutation_rate)
+        if not open_mode:  # open mode: asexual descent only
+            self._multi_parent_reproduction(threshold, mutation_rate)
         self.env.tick_objects(self.tick_count, gate_ticks=int(round(self._float_law("object_gate_ticks", 0))))
 
         self.lineage_events = self.lineage_events[-500:]
@@ -415,6 +437,8 @@ class SimulationEngine(ChampionMixin):
             detail=detail or {"arch_type": organism.arch_type},
         )
         self.species.observe(organism.cognition, self.tick_count)
+        if getattr(self, "open_mode", False):
+            self._open_note_birth(organism)
         self.archive.append(
             "genealogy",
             {
@@ -508,6 +532,10 @@ class SimulationEngine(ChampionMixin):
         return self.mutation_adaptation if self.mutation_self_adaptive else None
 
     def fitness(self, organism):
+        # v0.11 open mode: no fitness exists. The champion is simply the
+        # longest-lived organism (the user's rule), so report lifespan.
+        if getattr(self, "open_mode", False):
+            return float(organism.age)
         return fitness_of(organism, self.fitness_offspring_bonus)
 
     def _consider_elite(self, organism):
@@ -578,6 +606,8 @@ class SimulationEngine(ChampionMixin):
         self._archived.add(organism.id)
         if not error:
             self._consider_elite(organism)
+        if getattr(self, "open_mode", False) and not error:
+            self._open_note_death(organism)
         # v0.10: a dying organism can be the best ever seen
         score = self.fitness(organism)
         if not error and (self.best_ever is None or score > float(self.best_ever.get("fitness") or 0.0)):
@@ -656,6 +686,7 @@ class SimulationEngine(ChampionMixin):
             "elite_restorations": self.elite_restorations,
         }
         state.update(self.champions_to_dict())
+        state.update(self.open_to_dict())
         return state
 
     def from_dict(self, data):
@@ -692,6 +723,7 @@ class SimulationEngine(ChampionMixin):
         except (TypeError, ValueError):
             self.elite_restorations = 0
         self.champions_from_dict(data)
+        self.open_from_dict(data)
 
         if isinstance(data.get("genealogy"), dict):
             self.genealogy = Genealogy.from_dict(data["genealogy"])

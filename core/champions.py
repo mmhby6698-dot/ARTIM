@@ -187,6 +187,10 @@ class ChampionMixin:
         return dict(self.last_rebirth, ok=True)
 
     def _handle_champions_after_step(self) -> None:
+        if getattr(self, "open_mode", False):
+            # v0.11: open mode has its own extinction rule (longest-lived seeds)
+            self._open_after_step()
+            return
         self.update_best_ever()
         empty = not any(organism.alive for organism in self.organisms)
         if empty:

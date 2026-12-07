@@ -60,5 +60,17 @@
   "champion_autosave_on_extinction": true,
   "rebirth_on_extinction": true,
   "rebirth_count": 10,
-  "rebirth_mutation_rate": 0.2
+  "rebirth_mutation_rate": 0.2,
+  "evolution_mode": "classic",
+  "open_seed": null,
+  "open_initial_organisms": 10,
+  "open_reseed_count": 10,
+  "open_mutation_rate": 0.3,
+  "open_mutation_enabled": true,
+  "open_reseed_strategy": "longest",
+  "open_brain_cost": 0.0,
+  "open_reproduce_gate": true,
+  "open_species_threshold": 4.0,
+  "open_founder_connections": 2,
+  "open_world_laws": {}
 }
