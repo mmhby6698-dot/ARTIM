@@ -155,7 +155,7 @@ class OpenEvolutionMixin:
         cognition = organism.cognition
         size = (
             getattr(cognition, "hidden_count", lambda: 0)()
-            + 0.5 * getattr(cognition, "stm_count", lambda: 0)()
+            + 0.25 * getattr(cognition, "stm_count", lambda: 0)()
             + 0.25 * cognition.connection_count()
         )
         organism.energy -= self.open_brain_cost * size
@@ -264,6 +264,9 @@ class OpenEvolutionMixin:
                     stats["era"], stats["max_lifespan"], stats["mean_lifespan"])
         if source is None:
             return
+        # v0.15.1: per-era observation counters start fresh with the new era
+        # (physics of the world — traces on the ground — is left alone).
+        self._reset_action_counts()
         self.open_reseed(source, reason="extinction")
 
     def _open_champion(self, record: Dict[str, Any]) -> Dict[str, Any]:
@@ -280,6 +283,16 @@ class OpenEvolutionMixin:
             "architecture": record.get("architecture"), "source": "world", "seed": self.seed,
         }
 
+    def _reset_action_counts(self) -> None:
+        counts = getattr(self.env, "action_counts", None)
+        if isinstance(counts, dict):
+            for key in list(counts):
+                counts[key] = 0
+        else:
+            self.env.action_counts = {
+                "mark": 0, "push": 0, "pickup": 0, "drop": 0, "share": 0, "teach": 0, "emit": 0,
+            }
+
     def open_reseed(self, source: Dict[str, Any], reason: str = "extinction") -> Dict[str, Any]:
         """Start the next era from ``source`` (a recorded organism)."""
         self.era += 1
@@ -292,8 +305,14 @@ class OpenEvolutionMixin:
                 break
             brain = OpenNetArchitecture.from_dict(source["architecture"], limits=self.limits)
             brain.mutate(self._open_mutation_rate(), self.rng, {"reseed": True})
+            reseed_energy = self.config.get("open_reseed_energy")
+            try:
+                reseed_energy = float(reseed_energy) if reseed_energy is not None else None
+            except (TypeError, ValueError):
+                reseed_energy = None
             organism = self.spawn_organism(
                 self.rng.randint(0, self.env.width - 1), self.rng.randint(0, self.env.height - 1),
+                energy=reseed_energy,
                 architecture=brain, origin="open_reseed", parents=[parent_id] if parent_id else None,
                 generation=int(source.get("generation", 1)) + 1,
             )
