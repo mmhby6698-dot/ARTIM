@@ -148,6 +148,21 @@ class BazoShoGUI:
         ttk.Button(tab_species, text="نمایش شجره موجود انتخاب‌شده", command=self.gui_show_genealogy).pack(fill=tk.X, padx=10, pady=3)
         ttk.Button(tab_species, text="نمایش تغییرات هر نسل", command=self.gui_generation_changes).pack(fill=tk.X, padx=10, pady=3)
 
+        # v0.10: champion species, rebirth, colours
+        tab_champion = ttk.Frame(sidebar)
+        sidebar.add(tab_champion, text="گونهٔ برتر")
+        self.lbl_champion = ttk.Label(tab_champion, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_champion.pack(anchor=tk.W, padx=10, pady=(10, 4))
+        ttk.Button(tab_champion, text="ذخیرهٔ گونهٔ برتر", command=self.gui_save_champion).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Label(tab_champion, text="گونه‌های برتر ذخیره‌شده:").pack(anchor=tk.W, padx=10, pady=(8, 2))
+        self.champion_listbox = tk.Listbox(tab_champion, height=8)
+        self.champion_listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.saved_champions = []
+        ttk.Button(tab_champion, text="انتخاب به‌عنوان بذر نسل بعد", command=self.gui_select_champion_seed).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_champion, text="شروع نسل جدید از گونهٔ برتر", command=self.gui_rebirth).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_champion, text="به‌روزرسانی فهرست", command=self.gui_refresh_champions).pack(fill=tk.X, padx=10, pady=3)
+        self.gui_refresh_champions()
+
         # v0.8: independent parallel worlds
         tab_worlds = ttk.Frame(sidebar)
         sidebar.add(tab_worlds, text="جهان‌های موازی")
@@ -223,6 +238,10 @@ class BazoShoGUI:
 
     # ----------------------------------------------------------------- render
     def _arch_color(self, organism):
+        # v0.10: colour by species (stable, distinct), not by architecture type.
+        engine = self.engine
+        if hasattr(engine, "species_color"):
+            return engine.species_color(organism.species_signature)
         return _ARCH_COLORS.get(organism.arch_type, "#555555")
 
     def update_canvas(self):
@@ -268,6 +287,7 @@ class BazoShoGUI:
             "خطاهای ثبت‌شده: %d\n"
             "زمان آخرین تیک: %.2f ms\n"
             "تکامل: انواع معماری زنده %d | بیشترین نسل %s | میانگین نرخ جهش %s\n"
+            "دوره (Era): %d | گونهٔ برتر: %s | بذر نسل بعد: %s\n"
             "نسخه: %s (تکامل و ترکیب معماری‌ها)%s"
         ) % (
             self.engine.tick_count,
@@ -282,6 +302,9 @@ class BazoShoGUI:
             len(populations),
             evolution.get("max_generation", 0),
             "—" if evolution.get("mean_mutation_rate") is None else "%.3f" % evolution["mean_mutation_rate"],
+            getattr(self.engine, "era", 1),
+            self._champion_text(getattr(self.engine, "best_ever", None)),
+            self._champion_text(getattr(self.engine, "active_champion", None)),
             __version__,
             ("\nوضعیت: %s" % self.status_message) if self.status_message else "",
         )
@@ -452,6 +475,87 @@ class BazoShoGUI:
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("خطا", str(exc))
 
+    @staticmethod
+    def _champion_text(champion):
+        if not champion:
+            return "—"
+        return "%s (%s) امتیاز %.1f" % (
+            champion.get("species_label") or champion.get("species"),
+            champion.get("arch_type"),
+            float(champion.get("fitness") or 0.0),
+        )
+
+    def gui_refresh_champions(self):
+        self.saved_champions = self.engine.saved_champions()
+        self.champion_listbox.delete(0, tk.END)
+        for item in self.saved_champions:
+            champion = item["champion"]
+            self.champion_listbox.insert(
+                tk.END,
+                "■ %s | امتیاز %.1f | تیک %s | نسل %s"
+                % (
+                    champion.get("species_label") or champion.get("species"),
+                    float(champion.get("fitness") or 0.0),
+                    champion.get("tick"),
+                    champion.get("generation"),
+                ),
+            )
+            if champion.get("color"):
+                self.champion_listbox.itemconfig(tk.END, foreground=champion["color"])
+        lines = [
+            "دوره فعلی: %d (تولد دوباره: %d)" % (self.engine.era, self.engine.rebirths),
+            "بهترین تاکنون: %s" % self._champion_text(self.engine.best_ever),
+            "بذر نسل بعد (انتخاب‌شده): %s" % self._champion_text(self.engine.active_champion),
+            "پوشه: %s" % self.engine.champion_store.directory,
+        ]
+        if self.engine.last_rebirth:
+            lines.append(
+                "آخرین تولد دوباره: تیک %s، %d موجود"
+                % (self.engine.last_rebirth.get("tick"), self.engine.last_rebirth.get("spawned", 0))
+            )
+        self.lbl_champion.config(text="\n".join(lines))
+
+    def gui_save_champion(self):
+        champion = self.engine.champion_for_saving()
+        if champion is None:
+            messagebox.showwarning("گونهٔ برتر", "هنوز موجودی برای انتخاب گونهٔ برتر وجود ندارد.")
+            return
+        path = self.engine.save_champion(champion)
+        if path:
+            self.gui_refresh_champions()
+            messagebox.showinfo("گونهٔ برتر", "ذخیره شد:\n%s\n%s" % (self._champion_text(champion), path))
+        else:
+            messagebox.showerror("گونهٔ برتر", "ذخیره انجام نشد.")
+
+    def gui_select_champion_seed(self):
+        selection = self.champion_listbox.curselection()
+        if not selection or selection[0] >= len(self.saved_champions):
+            messagebox.showwarning("توجه", "ابتدا یک گونهٔ برتر ذخیره‌شده را انتخاب کنید.")
+            return
+        item = self.saved_champions[selection[0]]
+        self.engine.set_active_champion(item["champion"], item["path"])
+        self.gui_refresh_champions()
+        self.update_stats()
+        messagebox.showinfo("بذر نسل بعد", "بذر نسل بعد: %s" % self._champion_text(item["champion"]))
+
+    def gui_rebirth(self):
+        result = self.engine.rebirth_from_champion(reason="manual")
+        self.gui_refresh_champions()
+        self.update_canvas()
+        self.update_stats()
+        if result.get("ok"):
+            messagebox.showinfo(
+                "نسل جدید",
+                "دوره %d آغاز شد: %d موجود از گونهٔ برتر." % (result.get("era"), result.get("spawned", 0)),
+            )
+        else:
+            reasons = {
+                "no_champion": "هنوز گونهٔ برتری وجود ندارد.",
+                "bad_champion": "فایل گونهٔ برتر خراب است.",
+                "world_full": "جهان پر است.",
+            }
+            messagebox.showwarning("نسل جدید", reasons.get(result.get("reason"), str(result.get("reason"))))
+
     def gui_refresh_species(self):
         self.species_signatures = []
         self.species_listbox.delete(0, tk.END)
@@ -460,9 +564,13 @@ class BazoShoGUI:
             state = "منقرض" if record.get("extinct") else "زنده"
             self.species_listbox.insert(
                 tk.END,
-                "%s | %s | جمعیت: %s | %s"
+                "■ %s | %s | جمعیت: %s | %s"
                 % (record.get("label"), record.get("arch_type"), record.get("population", 0), state),
             )
+            if hasattr(self.engine, "species_color"):
+                self.species_listbox.itemconfig(
+                    tk.END, foreground=self.engine.species_color(record.get("signature"))
+                )
         self.lbl_diversity.config(
             text="شاخص تنوع (شانون): %s | گونه‌های زنده: %d\nگانه‌های ثبت‌شده در آرشیو: %d"
             % (
