@@ -77,5 +77,17 @@
   "social_radius": 5,
   "signal_duration": 5,
   "signal_emit_cost": 0.5,
-  "signal_emit_threshold": 0.33
+  "signal_emit_threshold": 0.33,
+  "rich_world": true,
+  "terrain_blob_count": 8,
+  "hazard_drain": 1.0,
+  "day_length": 100,
+  "night_metabolism_bonus": 0.5,
+  "storm_interval": 200,
+  "storm_drain": 2.0,
+  "contact_energy_enabled": true,
+  "contact_ratio": 1.25,
+  "contact_steal": 4.0,
+  "contact_fraction": 0.08,
+  "rich_brain_cost": 0.02
 }

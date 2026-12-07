@@ -29,6 +29,7 @@ from storage.persistence import Persistence
 from world.environment import Environment
 from world.physics import Physics
 from world.signals import SignalField
+from world.rich import contact_transfer
 
 
 class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
@@ -49,11 +50,14 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.world_rng = random.Random(seed)
         self.limits = Limits.from_config(self.config)
 
+        self.rich_world = bool(self.config.get("rich_world", True))
         self.env = Environment(
             width=self._int_config("world_width", 50),
             height=self._int_config("world_height", 50),
             rng=self.world_rng,
+            rich_world=self.rich_world,
         )
+        self._configure_rich_world()
         # v0.12 communication physics (local decaying pulses + human broadcast)
         self._init_signals()
         self.organisms = []
@@ -130,6 +134,59 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.env.current_tick = 0
         self.env.signal_emit_meta = self._signal_emit_meta
 
+    def _configure_rich_world(self):
+        """Apply v0.13 rich-world config onto the environment (physics only)."""
+        env = self.env
+        env.rich_world = bool(getattr(self, "rich_world", False))
+        env.terrain_blob_count = max(0, self._int_config("terrain_blob_count", 8))
+        env.hazard_drain = max(0.0, float(self.config.get("hazard_drain", 1.0) or 0.0))
+        env.day_length = max(1, self._int_config("day_length", 100))
+        env.night_metabolism_bonus = max(0.0, float(self.config.get("night_metabolism_bonus", 0.5) or 0.0))
+        env.storm_interval = max(0, self._int_config("storm_interval", 200))
+        env.storm_drain = max(0.0, float(self.config.get("storm_drain", 2.0) or 0.0))
+        self.contact_enabled = bool(self.config.get("contact_energy_enabled", True))
+        self.contact_ratio = float(self.config.get("contact_ratio", 1.25) or 1.25)
+        self.contact_steal = float(self.config.get("contact_steal", 4.0) or 0.0)
+        self.contact_fraction = float(self.config.get("contact_fraction", 0.08) or 0.0)
+        # open-mode brain tax: tiny default when rich world is on (still physics, not fitness)
+        if env.rich_world and float(self.config.get("open_brain_cost", 0) or 0) == 0:
+            # only set a tiny default if user left it at 0 and we are in open mode later
+            self._rich_default_brain_cost = float(self.config.get("rich_brain_cost", 0.02) or 0.02)
+        else:
+            self._rich_default_brain_cost = 0.0
+        if env.rich_world and not env.terrain:
+            env.regenerate_terrain()
+
+    def _resolve_contacts(self):
+        """Same-cell energy transfer when one organism is clearly stronger."""
+        if not getattr(self, "contact_enabled", False):
+            return
+        buckets = {}
+        for organism in self.organisms:
+            if not organism.alive:
+                continue
+            buckets.setdefault((organism.x, organism.y), []).append(organism)
+        for group in buckets.values():
+            if len(group) < 2:
+                continue
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    a, b = group[i], group[j]
+                    da, db = contact_transfer(
+                        a.energy, b.energy,
+                        ratio=self.contact_ratio,
+                        steal=self.contact_steal,
+                        fraction=self.contact_fraction,
+                    )
+                    if da == 0 and db == 0:
+                        continue
+                    a.energy += da
+                    b.energy += db
+                    if a.energy <= 0:
+                        a.alive = False
+                    if b.energy <= 0:
+                        b.alive = False
+
     def _signal_emit_meta(self, organism):
         signature = getattr(organism, "species_signature", None)
         color = self.species_color(signature) if signature and hasattr(self, "species_color") else None
@@ -138,11 +195,9 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
     def _publish_social_state(self):
         """Refresh neighbour index and advance the signal field one tick."""
         self.env.current_tick = int(self.tick_count)
-        self.env.organism_positions = [
-            (organism.x, organism.y, organism.id)
-            for organism in self.organisms
-            if organism.alive
-        ]
+        living = [organism for organism in self.organisms if organism.alive]
+        self.env.organism_positions = [(organism.x, organism.y, organism.id) for organism in living]
+        self.env.organism_energies = {organism.id: float(organism.energy) for organism in living}
         self.env.social_radius = self.social_radius
         self.env.signal_emit_cost = self.signal_emit_cost
         self.env.signal_emit_threshold = self.signal_emit_threshold
@@ -186,6 +241,13 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
     def initialize_world(self):
         self.organisms = []
         self.dead_organisms = []
+        if getattr(self, "rich_world", False):
+            self.env.rich_world = True
+            self._configure_rich_world()
+            self.env.regenerate_terrain()
+            self.env.resources.clear()
+            self.env.resource_kinds.clear()
+            self.env.storm_until = 0
         if getattr(self.env, "signals", None) is not None:
             self.env.signals = type(self.env.signals)(
                 sense_radius=self.social_radius,
@@ -306,6 +368,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         started = time.perf_counter()
         self.tick_count += 1
         self._publish_social_state()
+        if hasattr(self.env, "tick_world"):
+            self.env.tick_world(self.tick_count)
 
         interval = int(round(self._float_law("resource_spawn_interval", 10)))
         if interval > 0 and self.tick_count % interval == 0:
@@ -377,6 +441,15 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                 self._archive(organism)
 
         self.organisms = survivors + new_organisms
+        self._resolve_contacts()
+        # drop anyone killed by contact this tick
+        still = []
+        for organism in self.organisms:
+            if organism.alive:
+                still.append(organism)
+            else:
+                self._archive(organism)
+        self.organisms = still
         self.lineage_events = self.lineage_events[-500:]
 
         if not open_mode:  # open mode: asexual descent only

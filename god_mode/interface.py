@@ -39,6 +39,9 @@ class BazoShoGUI:
         self.selected_org_id = None
         self.status_message = ""
         self.loop_errors = 0
+        self.show_terrain = tk.BooleanVar(value=True)
+        self.show_hazards = tk.BooleanVar(value=True)
+        self.show_resource_kinds = tk.BooleanVar(value=True)
 
         self._setup_ui()
         self.update_canvas()
@@ -60,6 +63,10 @@ class BazoShoGUI:
         ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
         ttk.Button(ctrl_frame, text="ذخیره جهان", command=self.gui_save).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(ctrl_frame, text="بارگذاری جهان", command=self.gui_load).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
+        ttk.Checkbutton(ctrl_frame, text="زمین", variable=self.show_terrain, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(ctrl_frame, text="خطر", variable=self.show_hazards, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(ctrl_frame, text="انواع غذا", variable=self.show_resource_kinds, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
 
         body_frame = ttk.Frame(self.root)
         body_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=5)
@@ -287,11 +294,33 @@ class BazoShoGUI:
         self.canvas.delete("all")
         w_scale = self.canvas_width / self.engine.env.width
         h_scale = self.canvas_height / self.engine.env.height
+        env = self.engine.env
 
-        for pos in self.engine.env.resources:
+        # v0.13 terrain / hazard overlay
+        if getattr(env, "rich_world", False) and env.terrain and self.show_terrain.get():
+            colors = {0: "#f7f7f7", 1: "#d5f5e3", 2: "#f5e6d3", 3: "#fadbd8"}
+            show_hazard = self.show_hazards.get()
+            for y, row in enumerate(env.terrain):
+                for x, code in enumerate(row):
+                    if code == 0:
+                        continue
+                    if code == 3 and not show_hazard:
+                        continue
+                    self.canvas.create_rectangle(
+                        x * w_scale, y * h_scale, (x + 1) * w_scale, (y + 1) * h_scale,
+                        fill=colors.get(code, "#eeeeee"), outline="",
+                    )
+        if getattr(env, "rich_world", False) and getattr(env, "storm_active", lambda: False)():
+            self.canvas.create_rectangle(0, 0, self.canvas_width, 8, fill="#5d6d7e", outline="")
+
+        for pos in env.resources:
             x1 = pos[0] * w_scale
             y1 = pos[1] * h_scale
-            self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill="green", outline="")
+            fill = "green"
+            if self.show_resource_kinds.get():
+                kind = env.resource_kind_at(pos) if hasattr(env, "resource_kind_at") else "food"
+                fill = {"food": "#27ae60", "rich": "#f1c40f", "toxic": "#8e44ad"}.get(kind, "green")
+            self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill=fill, outline="")
 
         signals = getattr(self.engine.env, "signals", None)
         if signals is not None:
@@ -363,6 +392,12 @@ class BazoShoGUI:
         if getattr(self.engine, "open_mode", False):
             text += "\nتکامل آزاد | بذر (seed): %s | بیشترین عمر تاکنون: %s" % (
                 self.engine.seed, (self.engine.open_best_ever or {}).get("lifespan", "—"))
+        if getattr(self.engine.env, "rich_world", False):
+            text += "\nجهان پیشرفته: %s | فاز روز: %.2f%s" % (
+                "شب" if self.engine.env.is_night() else "روز",
+                self.engine.env.day_phase(),
+                " | طوفان" if self.engine.env.storm_active() else "",
+            )
         self.lbl_stats.config(text=text)
         self.update_open_panel()
         self.update_comm_panel()

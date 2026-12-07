@@ -58,6 +58,21 @@ class Organism:
         "human_dist",
         "human_broadcast",
         "human_broadcast_strength",
+        # v0.13 rich world
+        "terrain_fertile",
+        "terrain_barren",
+        "terrain_hazard",
+        "hazard_here",
+        "day_phase",
+        "night",
+        "storm",
+        "food_near_food",
+        "food_near_rich",
+        "food_near_toxic",
+        "resource_kind_food",
+        "resource_kind_rich",
+        "resource_kind_toxic",
+        "neighbor_energy_delta",
     )
 
     def __init__(
@@ -214,6 +229,48 @@ class Organism:
             "human_broadcast": float(signal_sensors.get("human_broadcast", 0.0)),
             "human_broadcast_strength": float(signal_sensors.get("human_broadcast_strength", 0.0)),
         }
+        # v0.13 rich-world channels (0 when rich_world is off)
+        terrain_name = "plain"
+        if hasattr(environment, "terrain_name"):
+            terrain_name = environment.terrain_name(here)
+        sensors["terrain_fertile"] = 1.0 if terrain_name == "fertile" else 0.0
+        sensors["terrain_barren"] = 1.0 if terrain_name == "barren" else 0.0
+        sensors["terrain_hazard"] = 1.0 if terrain_name == "hazard" else 0.0
+        sensors["hazard_here"] = float(getattr(environment, "local_drain", lambda *_: 0.0)(here))
+        phase = float(environment.day_phase()) if hasattr(environment, "day_phase") else float(self.age % 2)
+        sensors["day_phase"] = phase
+        sensors["night"] = 1.0 if getattr(environment, "is_night", lambda: False)() else 0.0
+        sensors["storm"] = 1.0 if getattr(environment, "storm_active", lambda: False)() else 0.0
+        by_kind = {"food": 0.0, "rich": 0.0, "toxic": 0.0}
+        if hasattr(environment, "get_nearby_resources_by_kind"):
+            by_kind.update(environment.get_nearby_resources_by_kind(here, radius=sense_radius))
+        sensors["food_near_food"] = float(by_kind.get("food", 0.0)) / 50.0
+        sensors["food_near_rich"] = float(by_kind.get("rich", 0.0)) / 50.0
+        sensors["food_near_toxic"] = float(by_kind.get("toxic", 0.0)) / 50.0
+        kind_here = environment.resource_kind_at(here) if hasattr(environment, "resource_kind_at") else None
+        sensors["resource_kind_food"] = 1.0 if kind_here == "food" else 0.0
+        sensors["resource_kind_rich"] = 1.0 if kind_here == "rich" else 0.0
+        sensors["resource_kind_toxic"] = 1.0 if kind_here == "toxic" else 0.0
+        # nearest neighbour energy difference (positive => neighbour richer)
+        neighbor_delta = 0.0
+        energies = getattr(environment, "organism_energies", None) or {}
+        if near_dist < 999.0:
+            for ox, oy, oid in positions:
+                if oid == self.id:
+                    continue
+                if abs(ox - self.x) + abs(oy - self.y) <= 1 or (
+                    Physics.distance((self.x, self.y), (ox, oy)) <= near_dist + 1e-9
+                    and Physics.distance((self.x, self.y), (ox, oy)) >= near_dist - 1e-9
+                ):
+                    other_e = float(energies.get(oid, self.energy))
+                    neighbor_delta = (other_e - float(self.energy)) / max(1.0, self.start_energy)
+                    break
+        sensors["neighbor_energy_delta"] = max(-3.0, min(3.0, neighbor_delta))
+        # day/night visibility: at night signals feel weaker (physics of the medium)
+        if sensors["night"] > 0 and hasattr(environment, "night_intensity"):
+            dim = 1.0 - 0.5 * float(environment.night_intensity())
+            for key in ("signal_strength", "signal_here", "human_strength", "human_broadcast_strength"):
+                sensors[key] = float(sensors.get(key, 0.0)) * dim
         return sensors
 
     def perceive_and_act(self, environment):
@@ -273,7 +330,10 @@ class Organism:
     def apply_action(self, action, environment):
         """Apply the contract action to the world. Metabolism is body-level."""
         self.age += 1
-        self.energy -= self.metabolic_cost
+        metabolic = float(self.metabolic_cost)
+        if hasattr(environment, "night_intensity") and getattr(environment, "rich_world", False):
+            metabolic += float(getattr(environment, "night_metabolism_bonus", 0.0) or 0.0) * float(environment.night_intensity())
+        self.energy -= metabolic
 
         blocked = False
         if not action.rest:
@@ -285,6 +345,8 @@ class Organism:
                 self.x, self.y = target
 
         here = (self.x, self.y)
+        if hasattr(environment, "local_drain"):
+            self.energy -= float(environment.local_drain(here))
         if environment.object_at(here) == "switch":
             environment.activate_switch(here, self.age)
         emitted = False
@@ -324,10 +386,18 @@ class Organism:
         if here in environment.resources:
             available = environment.resources[here]
             collected = min(15, available)
+            if hasattr(environment, "energy_for_resource"):
+                gained = environment.energy_for_resource(here, collected, fallback_per_unit=self.energy_per_resource)
+            else:
+                gained = collected * self.energy_per_resource
             environment.remove_resource(here, collected)
-            self.energy += collected * self.energy_per_resource
-            self.energy_gained += collected * self.energy_per_resource
+            self.energy += gained
+            if gained > 0:
+                self.energy_gained += gained
             self.memory_store["last_fed_age"] = self.age
+            self.memory_store["last_food_kind"] = (
+                environment.resource_kind_at(here) if hasattr(environment, "resource_kind_at") else "food"
+            )
             result = "ate"
         elif emitted:
             result = "emitted"

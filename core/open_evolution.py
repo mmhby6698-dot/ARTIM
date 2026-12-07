@@ -78,7 +78,13 @@ class OpenEvolutionMixin:
         self.open_mutation_enabled = bool(cfg.get("open_mutation_enabled", True))
         strategy = str(cfg.get("open_reseed_strategy", "longest")).lower()
         self.open_reseed_strategy = strategy if strategy in ("longest", "random") else "longest"
-        self.open_brain_cost = max(0.0, float(cfg.get("open_brain_cost", 0.0) or 0.0))
+        brain = cfg.get("open_brain_cost", None)
+        if brain is None:
+            brain = 0.0
+        self.open_brain_cost = max(0.0, float(brain or 0.0))
+        if self.open_mode and self.open_brain_cost <= 0 and bool(cfg.get("rich_world", True)):
+            # tiny structural cost so large brains are not free (physics, not a score)
+            self.open_brain_cost = max(0.0, float(cfg.get("rich_brain_cost", 0.02) or 0.0))
         self.open_reproduce_gate = bool(cfg.get("open_reproduce_gate", True))
         self.open_species_threshold = float(cfg.get("open_species_threshold", 4.0))
         self.open_founder_connections = max(0, self._int_config("open_founder_connections", 2))
