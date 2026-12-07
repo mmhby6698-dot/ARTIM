@@ -6,7 +6,13 @@ from storage.archive import ArchiveStore
 
 
 def make_engine(directory, seed=1):
-    return SimulationEngine(seed=seed, archive=ArchiveStore(directory=directory, enabled=False))
+    # Pinned to the legacy all-graph founders: these tests build their own
+    # populations (see tests/test_v02_engine.py for why).
+    return SimulationEngine(
+        seed=seed,
+        archive=ArchiveStore(directory=directory, enabled=False),
+        config_overrides={"initial_arch_mix": []},
+    )
 
 
 class MultiParentReproductionTests(unittest.TestCase):

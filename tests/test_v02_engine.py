@@ -6,12 +6,22 @@ from core.engine import SimulationEngine
 
 class EngineTests(unittest.TestCase):
     def make_engine(self):
-        return SimulationEngine(seed=7)
+        # These tests exercise reproduction mechanics on hand-built populations;
+        # v0.9's mixed founders would leave extra extinct species for the
+        # species floor to restore, so they pin the legacy all-graph founders.
+        return SimulationEngine(seed=7, config_overrides={"initial_arch_mix": []})
 
     def test_world_initialises_from_config(self):
-        engine = self.make_engine()
+        # v0.9: founders follow ``initial_arch_mix`` (all 7 built-in types by
+        # default) instead of all being "graph".
+        engine = SimulationEngine(seed=7)
         self.assertEqual(len(engine.organisms), 10)
-        self.assertTrue(all(organism.arch_type == "graph" for organism in engine.organisms))
+        self.assertEqual(
+            {organism.arch_type for organism in engine.organisms},
+            {"graph", "rule_table", "state_machine", "reflex", "composite", "planner", "adaptive"},
+        )
+        legacy = self.make_engine()
+        self.assertTrue(all(organism.arch_type == "graph" for organism in legacy.organisms))
 
     def test_same_seed_reproduces_the_world(self):
         # Regression: the resource layout used to draw from the global ``random``

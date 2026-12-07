@@ -36,6 +36,19 @@ DEFAULT_CONFIG = {
     "mating_radius": 3,
     "diversity_preference": 0.7,
     "species_floor": 10,
+    # v0.9 evolution. Founder diversity is on by default (measured: evolved
+    # foraging 23.7 -> 166 energy/lifetime). Self-adaptive mutation and the hall
+    # of fame are opt-in: they showed no measurable benefit in the benchmark.
+    "initial_arch_mix": ["graph", "rule_table", "state_machine", "reflex", "composite", "planner", "adaptive"],
+    "mutation_self_adaptive": False,
+    "mutation_rate_tau": 0.2,
+    "mutation_rate_min": 0.02,
+    "mutation_rate_max": 0.8,
+    "hall_of_fame_enabled": False,
+    "hall_of_fame_size": 30,
+    "selection_tournament_size": 3,
+    "fitness_offspring_bonus": 50.0,
+    "restore_mutation": True,
     "species_registry_limit": 200,
     "genealogy_memory_limit": 20000,
     "dead_archive_limit": 500,

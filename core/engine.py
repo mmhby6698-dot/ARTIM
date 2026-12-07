@@ -11,7 +11,7 @@ import time
 
 from cognition.contract import Limits
 from cognition.hybrid import AcceptancePolicy
-from cognition.registry import architecture_types, create_architecture
+from cognition.registry import architecture_from_dict, architecture_types, create_architecture
 from cognition.species import SpeciesRegistry, species_signature
 from core.config import load_config
 from core.paths import resolve_path
@@ -19,6 +19,7 @@ from core.laws import WorldLaws
 from core.sandbox import Sandbox
 from entity.evolution import EvolutionSystem
 from entity.organism import Organism
+from entity.selection import HallOfFame, adapt_mutation_rate, fitness_of, tournament
 from storage.archive import ArchiveStore
 from storage.genealogy import Genealogy
 from storage.history import BoundedIdSet, HistoryManager
@@ -67,6 +68,20 @@ class SimulationEngine:
         self.hybrid_evaluation = bool(self.config.get("hybrid_evaluation", True))
         self.hybrid_evaluation_ticks = max(5, self._int_config("hybrid_evaluation_ticks", 20))
 
+        # v0.9 evolution settings (all in config.json; see README «تکامل ۰.۹»)
+        self.mutation_self_adaptive = bool(self.config.get("mutation_self_adaptive", False))
+        self.mutation_adaptation = {
+            "tau": float(self.config.get("mutation_rate_tau", 0.2)),
+            "low": float(self.config.get("mutation_rate_min", 0.02)),
+            "high": float(self.config.get("mutation_rate_max", 0.8)),
+        }
+        self.hall_of_fame_enabled = bool(self.config.get("hall_of_fame_enabled", False))
+        self.hall_of_fame = HallOfFame(limit=max(1, self._int_config("hall_of_fame_size", 30)))
+        self.selection_tournament_size = max(1, self._int_config("selection_tournament_size", 3))
+        self.fitness_offspring_bonus = float(self.config.get("fitness_offspring_bonus", 50.0))
+        self.restore_mutation = bool(self.config.get("restore_mutation", True))
+        self.elite_restorations = 0
+
         self.initialize_world()
 
     # ------------------------------------------------------------- bootstrap
@@ -90,12 +105,28 @@ class SimulationEngine:
         self._archived_species = set()
         self.genealogy = Genealogy(memory_limit=self.genealogy.memory_limit)
         self.species = SpeciesRegistry(limit=self.species.limit)
+        self.hall_of_fame = HallOfFame(limit=self.hall_of_fame.limit)
+        self.elite_restorations = 0
         self.env.spawn_resources(count=self._int_config("initial_resources", 40))
-        for _ in range(self._int_config("initial_organisms", 10)):
+        founders = self._founder_types()
+        for index in range(self._int_config("initial_organisms", 10)):
             self.spawn_organism(
                 self.rng.randint(0, self.env.width - 1),
                 self.rng.randint(0, self.env.height - 1),
+                arch_type=founders[index % len(founders)] if founders else None,
             )
+
+    def _founder_types(self):
+        """Founder architecture types (v0.9 ``initial_arch_mix``), round-robin.
+
+        An empty/missing list keeps the v0.1-v0.8 behaviour (every founder uses
+        the default graph). Unknown names are ignored.
+        """
+        mix = self.config.get("initial_arch_mix") or []
+        if isinstance(mix, str):
+            mix = [part.strip() for part in mix.split(",")]
+        known = set(architecture_types())
+        return [str(name) for name in mix if str(name) in known]
 
     def spawn_organism(self, x, y, arch_type=None, energy=None, architecture=None, origin="created"):
         """Create an organism, optionally with a specific cognitive architecture."""
@@ -120,6 +151,8 @@ class SimulationEngine:
             tick=self.tick_count,
         )
         organism.x, organism.y = Physics.clamp_position((organism.x, organism.y), self.env.width, self.env.height)
+        if self.mutation_self_adaptive:
+            organism.mutation_rate = self._float_law("mutation_rate", 0.2)
         self.organisms.append(organism)
         self._register_birth(organism, parents=[], method=str(origin))
         return organism
@@ -209,6 +242,7 @@ class SimulationEngine:
                     rng=self.rng,
                     threshold=threshold,
                     tick=self.tick_count,
+                    adaptation=self._adaptation(),
                 )
                 if error:
                     self._record_error(organism, Sandbox.summarise_error(error), context="reproduction")
@@ -306,6 +340,7 @@ class SimulationEngine:
                 tick=self.tick_count,
                 available_sensors=Organism.SENSOR_NAMES,
                 policy=policy,
+                adaptation=self._adaptation(),
             )
 
             if outcome.get("accepted") and outcome.get("child") is not None:
@@ -406,15 +441,44 @@ class SimulationEngine:
                 {"tick": self.tick_count, "event": "species_extinct", "species": signature}
             )
 
-    def restore_species(self, signature, x=None, y=None):
-        """Bring a historical species back from its stored sample."""
-        architecture = self.species.sample(signature, limits=self.limits)
+    def restore_species(self, signature, x=None, y=None, use_elite=None):
+        """Bring a historical species back.
+
+        v0.9: when the hall of fame holds an elite for this species, the elite
+        (the fittest individual ever seen in that species, with what it learned)
+        is restored instead of the newborn sample, as a mutated offspring that
+        continues the elite's lineage (generation + 1, heritable mutation rate).
+        """
+        if use_elite is None:
+            use_elite = self.hall_of_fame_enabled
+        elite = self.hall_of_fame.get(signature) if use_elite else None
+        if elite is not None:
+            architecture = architecture_from_dict(elite["architecture"], limits=self.limits)
+        else:
+            architecture = self.species.sample(signature, limits=self.limits)
         if x is None:
             x = self.rng.randint(0, self.env.width - 1)
         if y is None:
             y = self.rng.randint(0, self.env.height - 1)
+        mutation_rate = None
+        if elite is not None:
+            base_rate = elite.get("mutation_rate")
+            if base_rate is None:
+                base_rate = self._float_law("mutation_rate", 0.2)
+            adaptation = self._adaptation()
+            mutation_rate = adapt_mutation_rate(base_rate, self.rng, **adaptation) if adaptation else None
+            if self.restore_mutation:
+                rate = base_rate if mutation_rate is None else mutation_rate
+                _result, _error = Sandbox.execute_safely(architecture.mutate, rate, self.rng, {"restore": True})
         organism = self.spawn_organism(x, y, architecture=architecture, origin="species_restore")
         organism.arch_origin["species"] = signature
+        if elite is not None:
+            organism.generation = int(elite.get("generation", 1)) + 1
+            organism.parents = [str(elite.get("organism_id"))]
+            organism.parent_id = organism.parents[0]
+            organism.mutation_rate = mutation_rate
+            organism.arch_origin["elite_fitness"] = elite.get("fitness")
+            self.elite_restorations += 1
         self.species.observe(organism.cognition, self.tick_count)
         self._archived_species.discard(signature)
         self.lineage_events.append(
@@ -423,9 +487,34 @@ class SimulationEngine:
                 "event": "species_restored",
                 "species": signature,
                 "organism_id": organism.id,
+                "source": "hall_of_fame" if elite is not None else "sample",
             }
         )
         return organism
+
+    # ------------------------------------------------------------- selection
+    def _adaptation(self):
+        return self.mutation_adaptation if self.mutation_self_adaptive else None
+
+    def fitness(self, organism):
+        return fitness_of(organism, self.fitness_offspring_bonus)
+
+    def _consider_elite(self, organism):
+        if self.hall_of_fame_enabled:
+            self.hall_of_fame.consider(organism, self.fitness(organism), self.tick_count)
+
+    def evolution_stats(self):
+        living = [organism for organism in self.organisms if organism.alive]
+        rates = [organism.mutation_rate for organism in living if organism.mutation_rate is not None]
+        best = self.hall_of_fame.best()
+        return {
+            "mean_mutation_rate": round(sum(rates) / len(rates), 4) if rates else None,
+            "mean_fitness": round(sum(self.fitness(o) for o in living) / len(living), 2) if living else 0.0,
+            "max_generation": max((organism.generation for organism in living), default=0),
+            "hall_of_fame": len(self.hall_of_fame),
+            "best_fitness": best["fitness"] if best else None,
+            "elite_restorations": self.elite_restorations,
+        }
 
     def _maintain_diversity(self):
         if self.species_floor <= 0:
@@ -439,6 +528,8 @@ class SimulationEngine:
             key=lambda record: record.get("last_seen", 0),
             reverse=True,
         )
+        if self.hall_of_fame_enabled:
+            candidates = self._select_restorations(candidates)
         for record in candidates:
             if len(self.species.alive()) >= self.species_floor:
                 break
@@ -447,11 +538,35 @@ class SimulationEngine:
             except (KeyError, Exception):  # noqa: BLE001 - never let diversity repair stop the world
                 continue
 
+    def _select_restorations(self, candidates):
+        """Order extinct species for restoration by tournament on elite fitness.
+
+        Species with a hall-of-fame elite compete in tournaments of
+        ``selection_tournament_size`` (1 = random, larger = greedier); species
+        without an elite keep the old most-recent-first order and come last.
+        """
+        with_elite = [record for record in candidates if self.hall_of_fame.get(record["signature"])]
+        without = [record for record in candidates if not self.hall_of_fame.get(record["signature"])]
+        ordered = []
+        pool = list(with_elite)
+        while pool:
+            winner = tournament(
+                pool,
+                self.rng,
+                self.selection_tournament_size,
+                key=lambda record: self.hall_of_fame.get(record["signature"])["fitness"],
+            )
+            ordered.append(winner)
+            pool.remove(winner)
+        return ordered + without
+
     # --------------------------------------------------------------- archive
     def _archive(self, organism, error=None):
         if organism.id in self._archived:
             return
         self._archived.add(organism.id)
+        if not error:
+            self._consider_elite(organism)
         record = organism.to_dict()
         if error:
             record["error"] = error
@@ -522,6 +637,8 @@ class SimulationEngine:
             "species": self.species.to_dict(),
             "diversity": self.species.diversity(),
             "species_floor": self.species_floor,
+            "hall_of_fame": self.hall_of_fame.to_dict(),
+            "elite_restorations": self.elite_restorations,
         }
 
     def from_dict(self, data):
@@ -551,6 +668,12 @@ class SimulationEngine:
             if identifier:
                 self._archived.add(identifier)
         self.lineage_events = [item for item in (data.get("lineage_events") or []) if isinstance(item, dict)]
+        if isinstance(data.get("hall_of_fame"), dict):
+            self.hall_of_fame = HallOfFame.from_dict(data["hall_of_fame"], limit=self.hall_of_fame.limit)
+        try:
+            self.elite_restorations = int(data.get("elite_restorations", 0) or 0)
+        except (TypeError, ValueError):
+            self.elite_restorations = 0
 
         if isinstance(data.get("genealogy"), dict):
             self.genealogy = Genealogy.from_dict(data["genealogy"])

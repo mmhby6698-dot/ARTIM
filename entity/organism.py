@@ -96,6 +96,11 @@ class Organism:
             archive_capacity=memory_archive,
         )
         self.history = []
+        # v0.9 evolution state: heritable mutation rate (None = use the world law)
+        # and lifetime bookkeeping used as a survival-independent fitness.
+        self.mutation_rate = None
+        self.energy_gained = 0.0
+        self.offspring = 0
         self.mutation_log = []
         self.last_action = None
         self.last_learning_error = None
@@ -223,6 +228,7 @@ class Organism:
             collected = min(15, available)
             environment.remove_resource(here, collected)
             self.energy += collected * self.energy_per_resource
+            self.energy_gained += collected * self.energy_per_resource
             self.memory_store["last_fed_age"] = self.age
             result = "ate"
         elif action.rest:
@@ -288,6 +294,9 @@ class Organism:
             "metabolic_cost": self.metabolic_cost,
             "energy_per_resource": self.energy_per_resource,
             "start_energy": self.start_energy,
+            "mutation_rate": self.mutation_rate,
+            "energy_gained": self.energy_gained,
+            "offspring": self.offspring,
         }
 
     @classmethod
@@ -330,4 +339,11 @@ class Organism:
             organism.start_energy = max(1.0, float(data.get("start_energy", energy)))
         except (TypeError, ValueError):
             organism.start_energy = max(1.0, energy)
+        try:
+            rate = data.get("mutation_rate")
+            organism.mutation_rate = None if rate is None else float(rate)
+            organism.energy_gained = float(data.get("energy_gained", 0.0) or 0.0)
+            organism.offspring = int(data.get("offspring", 0) or 0)
+        except (TypeError, ValueError):
+            organism.mutation_rate, organism.energy_gained, organism.offspring = None, 0.0, 0
         return organism
