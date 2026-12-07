@@ -72,5 +72,10 @@
   "open_reproduce_gate": true,
   "open_species_threshold": 4.0,
   "open_founder_connections": 2,
-  "open_world_laws": {}
+  "open_world_laws": {},
+  "signal_radius": 5,
+  "social_radius": 5,
+  "signal_duration": 5,
+  "signal_emit_cost": 0.5,
+  "signal_emit_threshold": 0.33
 }
