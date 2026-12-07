@@ -22,6 +22,7 @@ def make_engine(seed=3, **overrides):
         "signal_emit_cost": 1.0,
         "signal_duration": 3,
         "signal_radius": 5,
+        "rich_world": False,
     }
     config.update(overrides)
     return SimulationEngine(
