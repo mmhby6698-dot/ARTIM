@@ -49,6 +49,13 @@ DEFAULT_CONFIG = {
     "selection_tournament_size": 3,
     "fitness_offspring_bonus": 50.0,
     "restore_mutation": True,
+    # v0.10 champions / rebirth / colours
+    "champions_dir": "champions",
+    "champion_autosave_interval": 0,
+    "champion_autosave_on_extinction": True,
+    "rebirth_on_extinction": True,
+    "rebirth_count": 10,
+    "rebirth_mutation_rate": 0.2,
     "species_registry_limit": 200,
     "genealogy_memory_limit": 20000,
     "dead_archive_limit": 500,

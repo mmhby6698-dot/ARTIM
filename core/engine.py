@@ -13,6 +13,7 @@ from cognition.contract import Limits
 from cognition.hybrid import AcceptancePolicy
 from cognition.registry import architecture_from_dict, architecture_types, create_architecture
 from cognition.species import SpeciesRegistry, species_signature
+from core.champions import ChampionMixin
 from core.config import load_config
 from core.paths import resolve_path
 from core.laws import WorldLaws
@@ -28,7 +29,7 @@ from world.environment import Environment
 from world.physics import Physics
 
 
-class SimulationEngine:
+class SimulationEngine(ChampionMixin):
     def __init__(self, config_path="config.json", seed=None, archive=None, config_overrides=None):
         self.config_path = config_path
         self.config = load_config(config_path)
@@ -82,6 +83,9 @@ class SimulationEngine:
         self.restore_mutation = bool(self.config.get("restore_mutation", True))
         self.elite_restorations = 0
 
+        # v0.10: champions, rebirth after extinction, species colours
+        self._init_champions()
+
         self.initialize_world()
 
     # ------------------------------------------------------------- bootstrap
@@ -107,6 +111,9 @@ class SimulationEngine:
         self.species = SpeciesRegistry(limit=self.species.limit)
         self.hall_of_fame = HallOfFame(limit=self.hall_of_fame.limit)
         self.elite_restorations = 0
+        self.era = 1
+        self.rebirths = 0
+        self.best_ever = None
         self.env.spawn_resources(count=self._int_config("initial_resources", 40))
         founders = self._founder_types()
         for index in range(self._int_config("initial_organisms", 10)):
@@ -277,6 +284,10 @@ class SimulationEngine:
         self.lineage_events = self.lineage_events[-500:]
         newly_extinct = self.species.refresh(self.organisms, self.tick_count)
         self._archive_extinct_species(newly_extinct)
+        # v0.10: track the best-ever champion, auto-save it, and (if the whole
+        # population died) start a new era from the champion BEFORE the species
+        # floor refills the world with other species.
+        self._handle_champions_after_step()
         self._maintain_diversity()
         self.last_step_seconds = time.perf_counter() - started
 
@@ -567,6 +578,10 @@ class SimulationEngine:
         self._archived.add(organism.id)
         if not error:
             self._consider_elite(organism)
+        # v0.10: a dying organism can be the best ever seen
+        score = self.fitness(organism)
+        if not error and (self.best_ever is None or score > float(self.best_ever.get("fitness") or 0.0)):
+            self.best_ever = self._champion_from_organism(organism)
         record = organism.to_dict()
         if error:
             record["error"] = error
@@ -625,7 +640,7 @@ class SimulationEngine:
 
     # ------------------------------------------------------------- persist
     def to_dict(self):
-        return {
+        state = {
             "arch_version": "0.3",
             "tick_count": self.tick_count,
             "laws": self.laws.to_dict(),
@@ -640,6 +655,8 @@ class SimulationEngine:
             "hall_of_fame": self.hall_of_fame.to_dict(),
             "elite_restorations": self.elite_restorations,
         }
+        state.update(self.champions_to_dict())
+        return state
 
     def from_dict(self, data):
         data = data or {}
@@ -674,6 +691,7 @@ class SimulationEngine:
             self.elite_restorations = int(data.get("elite_restorations", 0) or 0)
         except (TypeError, ValueError):
             self.elite_restorations = 0
+        self.champions_from_dict(data)
 
         if isinstance(data.get("genealogy"), dict):
             self.genealogy = Genealogy.from_dict(data["genealogy"])
