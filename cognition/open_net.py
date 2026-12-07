@@ -10,6 +10,9 @@ A deliberately *goal-free* brain for the open evolution mode:
   desired outcome and no score is consulted.
 * The network may grow (new connections, hidden nodes, recurrent memory nodes,
   duplicated nodes) or shrink, always inside the world's :class:`Limits`.
+* v0.14: an evolvable **short-term / working-memory bank** (``stm_*`` slots) persists
+  across ticks. Capacity, decay and wiring mutate; nothing tells the net *what*
+  to store.
 * Species are tracked by *compatibility distance*: every genome remembers the
   structure of its species' founder (``anchor``). When accumulated structural
   change exceeds ``species_threshold`` a new species tag is born whose parent
@@ -89,9 +92,13 @@ MUTATION_OPERATORS = (
     "add_memory",
     "change_activation",
     "duplicate_node",
+    "grow_stm",
+    "shrink_stm",
+    "perturb_stm_decay",
 )
 ROOT_SPECIES = "S0"
 LINEAGE_KEEP = 40
+MAX_STM_SLOTS = 8
 
 
 def _act(name: str, value: float) -> float:
@@ -189,6 +196,12 @@ class OpenNetArchitecture(CognitiveArchitecture):
         self.mutations_total = 0
         self._state: Dict[str, float] = {}
         self._outputs: Dict[str, float] = {}
+        # v0.14 short-term / working memory bank (genome + runtime)
+        self.stm_size = 0
+        self.stm_decay = 0.8  # default for newly grown slots
+        self.stm_slots: Dict[str, Dict[str, Any]] = {}  # sid -> {decay, bias}
+        self.stm_values: Dict[str, float] = {}
+        self._stm_write_activity = 0.0
 
     # ------------------------------------------------------------ creation
     @classmethod
@@ -217,27 +230,40 @@ class OpenNetArchitecture(CognitiveArchitecture):
     def memory_count(self) -> int:
         return sum(1 for node in self.nodes.values() if node.get("kind") == "memory")
 
+    def stm_count(self) -> int:
+        return int(self.stm_size)
+
     def component_count(self) -> int:
-        return len(INPUT_IDS) + len(OUTPUT_IDS) + len(self.nodes)
+        # Sensors are the I/O interface, not structural components of the net.
+        return len(self.nodes) + self.stm_count() + len(OUTPUT_IDS)
 
     def connection_count(self) -> int:
         return len(self.conns)
 
     def _max_hidden(self) -> int:
-        return max(0, self.limits.max_components - len(INPUT_IDS) - len(OUTPUT_IDS))
+        return max(0, self.limits.max_components - len(OUTPUT_IDS) - self.stm_count())
+
+    def _max_stm(self) -> int:
+        room = self.limits.max_components - len(OUTPUT_IDS) - len(self.nodes)
+        return max(0, min(MAX_STM_SLOTS, room))
+
+    def _stm_ids(self) -> List[str]:
+        return ["s%d" % i for i in range(self.stm_size)]
 
     def _order(self, node_id: str) -> float:
         if node_id.startswith("i:"):
             return 0.0
         if node_id.startswith("o:"):
             return 1.0
+        if node_id.startswith("s") and node_id[1:].isdigit():
+            return 0.35
         return float(self.nodes.get(node_id, {}).get("order", 0.5))
 
     def _sources(self) -> List[str]:
-        return list(INPUT_IDS) + sorted(self.nodes) + list(OUTPUT_IDS)
+        return list(INPUT_IDS) + self._stm_ids() + sorted(self.nodes) + list(OUTPUT_IDS)
 
     def _targets(self) -> List[str]:
-        return sorted(self.nodes) + list(OUTPUT_IDS)
+        return self._stm_ids() + sorted(self.nodes) + list(OUTPUT_IDS)
 
     def _new_id(self) -> str:
         node_id = "h%d" % self.next_id
@@ -249,6 +275,7 @@ class OpenNetArchitecture(CognitiveArchitecture):
             "conns": sorted("%s>%s" % key for key in self.conns),
             "hidden": self.hidden_count(),
             "memory": self.memory_count(),
+            "stm": self.stm_count(),
         }
 
     def compatibility_distance(self, anchor: Optional[Dict[str, Any]] = None) -> float:
@@ -260,6 +287,7 @@ class OpenNetArchitecture(CognitiveArchitecture):
             len(mine ^ theirs)
             + abs(self.hidden_count() - int(anchor.get("hidden", 0)))
             + abs(self.memory_count() - int(anchor.get("memory", 0)))
+            + abs(self.stm_count() - int(anchor.get("stm", 0)))
         )
 
     # ----------------------------------------------------------- behaviour
@@ -269,29 +297,51 @@ class OpenNetArchitecture(CognitiveArchitecture):
     def _evaluate(self) -> Dict[str, float]:
         self.work_units = 0  # the step budget is per tick
         values = _inputs_from_sensors(self._last_sensors)
+        # inject previous STM activations so the net can read them this tick
+        for sid in self._stm_ids():
+            values[sid] = float(self.stm_values.get(sid, 0.0))
         incoming: Dict[str, List[Tuple[str, float]]] = {}
         for (src, dst), weight in self.conns.items():
             incoming.setdefault(dst, []).append((src, weight))
         prev = self._state
         new_state: Dict[str, float] = {}
         hidden = sorted(self.nodes, key=lambda nid: (self.nodes[nid].get("order", 0.5), nid))
-        for node_id in hidden + list(OUTPUT_IDS):
+        stm_ids = self._stm_ids()
+        write_activity = 0.0
+        for node_id in hidden + stm_ids + list(OUTPUT_IDS):
             self.consume_step(1)
             if node_id.startswith("o:"):
                 total, act, kind = self.output_bias.get(node_id, 0.0), "tanh", "output"
+            elif node_id in self.stm_slots:
+                slot = self.stm_slots[node_id]
+                total = float(slot.get("bias", 0.0))
+                act, kind = "tanh", "stm"
             else:
                 node = self.nodes[node_id]
                 total, act, kind = float(node.get("bias", 0.0)), node.get("act", "tanh"), node.get("kind")
             for src, weight in incoming.get(node_id, ()):
-                source = values.get(src) if src in values else prev.get(src, 0.0)
+                if src in values:
+                    source = values[src]
+                elif src in self.stm_values:
+                    source = self.stm_values[src]
+                else:
+                    source = prev.get(src, 0.0)
                 total += weight * float(source or 0.0)
             out = _act(act, total)
             if kind == "memory":
                 decay = float(self.nodes[node_id].get("decay", 0.8))
                 out = decay * prev.get(node_id, 0.0) + (1.0 - decay) * out
+            elif kind == "stm":
+                decay = float(self.stm_slots[node_id].get("decay", self.stm_decay))
+                old = float(self.stm_values.get(node_id, 0.0))
+                out = decay * old + (1.0 - decay) * out
+                write_activity += abs(out - old)
             values[node_id] = out
             new_state[node_id] = out
+            if kind == "stm":
+                self.stm_values[node_id] = out
         self._state = new_state
+        self._stm_write_activity = write_activity
         return {oid[2:]: values.get(oid, 0.0) for oid in OUTPUT_IDS}
 
     def decide(self) -> Action:
@@ -318,6 +368,20 @@ class OpenNetArchitecture(CognitiveArchitecture):
         super().reset()
         self._state = {}
         self._outputs = {}
+        self.stm_values = {sid: 0.0 for sid in self._stm_ids()}
+        self._stm_write_activity = 0.0
+
+    def stm_stats(self) -> Dict[str, Any]:
+        """Observation-only snapshot of the working-memory bank."""
+        values = [float(self.stm_values.get(sid, 0.0)) for sid in self._stm_ids()]
+        activity = sum(abs(v) for v in values) / len(values) if values else 0.0
+        return {
+            "stm_size": self.stm_count(),
+            "stm_decay": float(self.stm_decay),
+            "stm_activity": round(activity, 4),
+            "stm_write_activity": round(float(self._stm_write_activity), 4),
+            "stm_values": [round(v, 4) for v in values],
+        }
 
     # ------------------------------------------------------------ mutation
     def _applicable(self) -> List[str]:
@@ -337,6 +401,10 @@ class OpenNetArchitecture(CognitiveArchitecture):
             ops.append("add_memory")
         if self.nodes and room_nodes:
             ops.append("duplicate_node")
+        if self.stm_count() < self._max_stm() and self.connection_count() + 2 <= self.limits.max_connections:
+            ops.append("grow_stm")
+        if self.stm_count() > 0:
+            ops += ["shrink_stm", "perturb_stm_decay"]
         return [op for op in MUTATION_OPERATORS if op in ops]
 
     def _apply(self, op: str, rng: Any) -> Optional[Dict[str, Any]]:
@@ -354,6 +422,9 @@ class OpenNetArchitecture(CognitiveArchitecture):
             target = rng.choice(self._targets())
             if target.startswith("o:"):
                 self.output_bias[target] = clamp(self.output_bias[target] + rng.gauss(0.0, 0.5), -8.0, 8.0)
+            elif target in self.stm_slots:
+                slot = self.stm_slots[target]
+                slot["bias"] = clamp(float(slot.get("bias", 0.0)) + rng.gauss(0.0, 0.5), -8.0, 8.0)
             else:
                 node = self.nodes[target]
                 node["bias"] = clamp(float(node.get("bias", 0.0)) + rng.gauss(0.0, 0.5), -8.0, 8.0)
@@ -416,6 +487,42 @@ class OpenNetArchitecture(CognitiveArchitecture):
                     self.conns[(source, dst)] = weight / 2.0
                     self.conns[(node_id, dst)] = weight / 2.0
             return {"op": op, "node": node_id, "copy_of": source}
+        if op == "grow_stm":
+            if self.stm_count() >= self._max_stm():
+                return None
+            sid = "s%d" % self.stm_size
+            self.stm_slots[sid] = {
+                "decay": clamp(self.stm_decay + rng.uniform(-0.1, 0.1), 0.05, 0.99),
+                "bias": 0.0,
+            }
+            self.stm_values[sid] = 0.0
+            self.stm_size += 1
+            # optional random read/write wiring so the slot is not inert
+            if self.connection_count() + 2 <= self.limits.max_connections:
+                self.conns[(rng.choice(self._sources()), sid)] = rng.uniform(-2.0, 2.0)
+                targets = [t for t in self._targets() if t != sid]
+                if targets:
+                    self.conns[(sid, rng.choice(targets))] = rng.uniform(-2.0, 2.0)
+            return {"op": op, "slot": sid, "stm_size": self.stm_size}
+        if op == "shrink_stm":
+            if self.stm_count() <= 0:
+                return None
+            sid = "s%d" % (self.stm_size - 1)
+            self.stm_slots.pop(sid, None)
+            self.stm_values.pop(sid, None)
+            self.conns = {key: w for key, w in self.conns.items() if sid not in key}
+            self.stm_size -= 1
+            return {"op": op, "slot": sid, "stm_size": self.stm_size}
+        if op == "perturb_stm_decay":
+            if not self.stm_slots:
+                return None
+            sid = rng.choice(sorted(self.stm_slots))
+            slot = self.stm_slots[sid]
+            slot["decay"] = clamp(float(slot.get("decay", self.stm_decay)) + rng.gauss(0.0, 0.08), 0.05, 0.99)
+            # keep the genome-level default near the mean of slots
+            decays = [float(s.get("decay", self.stm_decay)) for s in self.stm_slots.values()]
+            self.stm_decay = sum(decays) / len(decays)
+            return {"op": op, "slot": sid, "decay": slot["decay"]}
         return None
 
     def mutate(self, mutation_rate: float = 0.2, rng: Any = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -492,6 +599,8 @@ class OpenNetArchitecture(CognitiveArchitecture):
         info.update({
             "hidden_nodes": self.hidden_count(),
             "memory_nodes": self.memory_count(),
+            "stm_slots": self.stm_count(),
+            "stm_activity": self.stm_stats()["stm_activity"],
             "species_tag": self.species_tag,
             "species_root": self.species_lineage[0] if self.species_lineage else self.root,
             "mutations_total": self.mutations_total,
@@ -511,9 +620,14 @@ class OpenNetArchitecture(CognitiveArchitecture):
             "root": self.root,
             "anchor": {"conns": list(self.anchor.get("conns") or []),
                        "hidden": int(self.anchor.get("hidden", 0)),
-                       "memory": int(self.anchor.get("memory", 0))},
+                       "memory": int(self.anchor.get("memory", 0)),
+                       "stm": int(self.anchor.get("stm", 0))},
             "species_threshold": self.species_threshold,
             "mutations_total": self.mutations_total,
+            "stm_size": self.stm_size,
+            "stm_decay": self.stm_decay,
+            "stm_slots": {sid: dict(slot) for sid, slot in sorted(self.stm_slots.items())},
+            "stm_values": {sid: float(self.stm_values.get(sid, 0.0)) for sid in self._stm_ids()},
         }
 
     @classmethod
@@ -534,8 +648,31 @@ class OpenNetArchitecture(CognitiveArchitecture):
         for oid, value in (data.get("output_bias") or {}).items():
             if oid in net.output_bias:
                 net.output_bias[oid] = clamp(value, -8.0, 8.0)
-        valid_src = set(INPUT_IDS) | set(OUTPUT_IDS) | set(net.nodes)
-        valid_dst = set(OUTPUT_IDS) | set(net.nodes)
+        try:
+            net.stm_size = max(0, min(MAX_STM_SLOTS, int(data.get("stm_size", 0) or 0)))
+            net.stm_decay = clamp(data.get("stm_decay", 0.8), 0.05, 0.99)
+        except (TypeError, ValueError):
+            net.stm_size, net.stm_decay = 0, 0.8
+        raw_slots = data.get("stm_slots") or {}
+        net.stm_slots = {}
+        for i in range(net.stm_size):
+            sid = "s%d" % i
+            slot = raw_slots.get(sid) if isinstance(raw_slots, dict) else None
+            if not isinstance(slot, dict):
+                slot = {"decay": net.stm_decay, "bias": 0.0}
+            net.stm_slots[sid] = {
+                "decay": clamp(slot.get("decay", net.stm_decay), 0.05, 0.99),
+                "bias": clamp(slot.get("bias", 0.0), -8.0, 8.0),
+            }
+        raw_vals = data.get("stm_values") or {}
+        net.stm_values = {}
+        for sid in net._stm_ids():
+            try:
+                net.stm_values[sid] = float(raw_vals.get(sid, 0.0) if isinstance(raw_vals, dict) else 0.0)
+            except (TypeError, ValueError):
+                net.stm_values[sid] = 0.0
+        valid_src = set(INPUT_IDS) | set(OUTPUT_IDS) | set(net.nodes) | set(net._stm_ids())
+        valid_dst = set(OUTPUT_IDS) | set(net.nodes) | set(net._stm_ids())
         for item in data.get("conns") or []:
             try:
                 src, dst, weight = str(item[0]), str(item[1]), float(item[2])
@@ -557,7 +694,8 @@ class OpenNetArchitecture(CognitiveArchitecture):
         if isinstance(anchor, dict):
             net.anchor = {"conns": [str(c) for c in anchor.get("conns") or []],
                           "hidden": int(anchor.get("hidden", 0) or 0),
-                          "memory": int(anchor.get("memory", 0) or 0)}
+                          "memory": int(anchor.get("memory", 0) or 0),
+                          "stm": int(anchor.get("stm", 0) or 0)}
         else:
             net._set_anchor()
         return net
