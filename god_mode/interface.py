@@ -23,7 +23,7 @@ _ARCH_COLORS = {
 class BazoShoGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s (۰.۸ + لایه ۰.۷)" % __version__)
+        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s" % __version__)
         self.root.geometry("1180x760")
 
         self.multiverse = MultiverseManager()
@@ -255,6 +255,7 @@ class BazoShoGUI:
         dead_count = len(self.engine.dead_organisms)
         resource_total = sum(self.engine.env.resources.values())
         populations = self.engine.population_by_arch()
+        evolution = self.engine.evolution_stats() if hasattr(self.engine, "evolution_stats") else {}
         population_text = "، ".join("%s=%d" % (name, count) for name, count in sorted(populations.items())) or "—"
 
         text = (
@@ -266,6 +267,7 @@ class BazoShoGUI:
             "گونه‌های زنده: %d | شاخص تنوع: %s\n"
             "خطاهای ثبت‌شده: %d\n"
             "زمان آخرین تیک: %.2f ms\n"
+            "تکامل: انواع معماری زنده %d | بیشترین نسل %s | میانگین نرخ جهش %s\n"
             "نسخه: %s (تکامل و ترکیب معماری‌ها)%s"
         ) % (
             self.engine.tick_count,
@@ -277,6 +279,9 @@ class BazoShoGUI:
             self.engine.diversity_index(),
             len(self.engine.error_log),
             self.engine.last_step_seconds * 1000.0,
+            len(populations),
+            evolution.get("max_generation", 0),
+            "—" if evolution.get("mean_mutation_rate") is None else "%.3f" % evolution["mean_mutation_rate"],
             __version__,
             ("\nوضعیت: %s" % self.status_message) if self.status_message else "",
         )
