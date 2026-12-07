@@ -14,13 +14,14 @@ from cognition.hybrid import AcceptancePolicy
 from cognition.registry import architecture_types, create_architecture
 from cognition.species import SpeciesRegistry, species_signature
 from core.config import load_config
+from core.paths import resolve_path
 from core.laws import WorldLaws
 from core.sandbox import Sandbox
 from entity.evolution import EvolutionSystem
 from entity.organism import Organism
 from storage.archive import ArchiveStore
 from storage.genealogy import Genealogy
-from storage.history import HistoryManager
+from storage.history import BoundedIdSet, HistoryManager
 from storage.persistence import Persistence
 from world.environment import Environment
 from world.physics import Physics
@@ -46,10 +47,10 @@ class SimulationEngine:
         )
         self.organisms = []
         self.dead_organisms = []
-        self.history = HistoryManager()
+        self.history = HistoryManager(dead_limit=self._int_config("dead_archive_limit", 500))
         self.lineage_events = []
         self.error_log = []
-        self._archived = set()
+        self._archived = BoundedIdSet(self._int_config("archived_id_limit", 5000))
         self._archived_species = set()
         self.tick_count = 0
         self.running = False
@@ -59,10 +60,10 @@ class SimulationEngine:
         self.genealogy = Genealogy(memory_limit=self._int_config("genealogy_memory_limit", 20000))
         self.species = SpeciesRegistry(limit=self._int_config("species_registry_limit", 200))
         self.archive = archive or ArchiveStore(
-            directory=self.config.get("archive_dir", "archive"),
+            directory=resolve_path(self.config.get("archive_dir", "archive")),
             enabled=bool(self.config.get("archive_enabled", True)),
         )
-        self.species_floor = max(0, self._int_config("species_floor", 0))
+        self.species_floor = max(0, self._int_config("species_floor", 10))
         self.hybrid_evaluation = bool(self.config.get("hybrid_evaluation", True))
         self.hybrid_evaluation_ticks = max(5, self._int_config("hybrid_evaluation_ticks", 20))
 
@@ -85,7 +86,7 @@ class SimulationEngine:
     def initialize_world(self):
         self.organisms = []
         self.dead_organisms = []
-        self._archived = set()
+        self._archived = BoundedIdSet(self._archived.limit)
         self._archived_species = set()
         self.genealogy = Genealogy(memory_limit=self.genealogy.memory_limit)
         self.species = SpeciesRegistry(limit=self.species.limit)
@@ -534,7 +535,7 @@ class SimulationEngine:
         if isinstance(environment, dict):
             self.env.from_dict(environment)
         self.organisms = []
-        self._archived = set()
+        self._archived = BoundedIdSet(self._archived.limit)
         for organism_data in data.get("organisms") or []:
             if not isinstance(organism_data, dict):
                 continue
@@ -576,12 +577,14 @@ class SimulationEngine:
             pass
 
     def save_snapshot(self, filepath="save_state.json"):
+        filepath = resolve_path(filepath)
         self.archive.flush()
         state = self.to_dict()
         self.history.push_snapshot(state)
         return Persistence.save_state(filepath, state)
 
     def load_snapshot(self, filepath="save_state.json"):
+        filepath = resolve_path(filepath)
         state = Persistence.load_state(filepath)
         if state:
             self.from_dict(state)

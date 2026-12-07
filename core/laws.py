@@ -1,6 +1,8 @@
 import json
 import os
 
+from core.paths import resolve_path
+
 
 class WorldLaws:
     """Mutable world laws. Values are read by the engine every tick."""
@@ -28,6 +30,7 @@ class WorldLaws:
 
     def __init__(self, config_path=None):
         self.laws = dict(self.DEFAULT_LAWS)
+        config_path = resolve_path(config_path)
         if config_path and os.path.exists(config_path):
             self.load_from_config(config_path)
 

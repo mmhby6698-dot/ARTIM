@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from cognition.contract import Limits
 from core.engine import SimulationEngine
+from core.paths import resolve_path
 from entity.organism import Organism
 from storage.archive import ArchiveStore
 from storage.persistence import Persistence
@@ -69,8 +70,8 @@ class MultiverseManager:
         directory: str = "multiverse_worlds",
         seed: Optional[int] = None,
     ) -> None:
-        self.base_config_path = base_config_path
-        self.directory = directory or "multiverse_worlds"
+        self.base_config_path = resolve_path(base_config_path)
+        self.directory = resolve_path(directory or "multiverse_worlds")
         self.worlds: Dict[str, World] = {}
         self.active_id: Optional[str] = None
         self.transfer_log: List[Dict[str, Any]] = []

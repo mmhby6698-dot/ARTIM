@@ -13,6 +13,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from cognition.contract import ArchitectureError, CognitiveArchitecture
+from core.paths import resolve_path
 from cognition.registry import architecture_from_dict
 
 __all__ = ["ArchitectureLibrary"]
@@ -22,7 +23,7 @@ _INVALID = re.compile(r"[^0-9A-Za-z_\-\u0600-\u06FF]+")
 
 class ArchitectureLibrary:
     def __init__(self, directory: str = "architectures") -> None:
-        self.directory = directory or "architectures"
+        self.directory = resolve_path(directory or "architectures")
 
     # ------------------------------------------------------------------ names
     def _safe_name(self, name: str) -> str:
