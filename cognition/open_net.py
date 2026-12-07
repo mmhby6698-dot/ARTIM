@@ -43,8 +43,25 @@ OPEN_INPUTS = (
     "age",
     "x",
     "y",
+    # v0.12 communication / social (raw channels; no interpretation)
+    "near_count",
+    "near_dx",
+    "near_dy",
+    "near_dist",
+    "sig_value",
+    "sig_strength",
+    "sig_dx",
+    "sig_dy",
+    "sig_dist",
+    "sig_here",
+    "human_value",
+    "human_strength",
+    "human_dx",
+    "human_dy",
+    "human_dist",
+    "human_broadcast",
 )
-OPEN_OUTPUTS = ("move_x", "move_y", "rest", "reproduce")
+OPEN_OUTPUTS = ("move_x", "move_y", "rest", "reproduce", "emit")
 ACTIVATIONS = ("tanh", "relu", "sigmoid", "sin", "identity", "step", "gauss", "abs")
 MUTATION_OPERATORS = (
     "perturb_weights",
@@ -86,6 +103,7 @@ def _inputs_from_sensors(sensors: Dict[str, float]) -> Dict[str, float]:
         return clamp(sensors.get(key, default), -1e6, 1e6)
 
     dist = get("nearest_resource_dist", 999.0)
+    near_dist = get("nearest_organism_dist", 999.0)
     return {
         "i:bias": 1.0,
         "i:food_dx": get("nearest_dx"),
@@ -100,6 +118,22 @@ def _inputs_from_sensors(sensors: Dict[str, float]) -> Dict[str, float]:
         "i:age": clamp(get("age") / 500.0, 0.0, 1.0),
         "i:x": clamp(get("x") / 50.0, 0.0, 1.0),
         "i:y": clamp(get("y") / 50.0, 0.0, 1.0),
+        "i:near_count": clamp(get("nearby_organisms") / 10.0, 0.0, 1.0),
+        "i:near_dx": get("nearest_organism_dx"),
+        "i:near_dy": get("nearest_organism_dy"),
+        "i:near_dist": 1.0 if near_dist >= 999.0 else clamp(near_dist / 10.0, 0.0, 1.0),
+        "i:sig_value": get("signal_value"),
+        "i:sig_strength": get("signal_strength"),
+        "i:sig_dx": get("signal_dx"),
+        "i:sig_dy": get("signal_dy"),
+        "i:sig_dist": get("signal_dist", 1.0),
+        "i:sig_here": get("signal_here"),
+        "i:human_value": get("human_value"),
+        "i:human_strength": get("human_strength"),
+        "i:human_dx": get("human_dx"),
+        "i:human_dy": get("human_dy"),
+        "i:human_dist": get("human_dist", 1.0),
+        "i:human_broadcast": get("human_broadcast"),
     }
 
 
@@ -237,13 +271,19 @@ class OpenNetArchitecture(CognitiveArchitecture):
         action = Action(
             (step_from_value(out["move_x"], 0.33), step_from_value(out["move_y"], 0.33)),
             rest=out["rest"] > 0.5,
-            channel_values=dict(out),
+            channel_values=dict(out),  # includes emit; world decides whether to place a pulse
         )
         self.last_action = action
         return action
 
     def wants_reproduce(self) -> bool:
         return float(self._outputs.get("reproduce", 0.0)) > 0.0
+
+    def emit_value(self) -> float:
+        try:
+            return float(self._outputs.get("emit", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
 
     def reset(self) -> None:
         super().reset()
@@ -405,7 +445,11 @@ class OpenNetArchitecture(CognitiveArchitecture):
             "arch_type": self.arch_type,
             "sensors": ["nearest_resource_dist", "nearest_dx", "nearest_dy", "resource_here",
                         "nearby_resources", "energy_ratio", "mem_last_ate", "mem_visits_here",
-                        "time_phase", "age", "x", "y"],
+                        "time_phase", "age", "x", "y",
+                        "nearby_organisms", "nearest_organism_dist", "nearest_organism_dx",
+                        "nearest_organism_dy", "signal_value", "signal_strength", "signal_dx",
+                        "signal_dy", "signal_dist", "signal_here", "human_value", "human_strength",
+                        "human_dx", "human_dy", "human_dist", "human_broadcast"],
             "channels": list(OPEN_OUTPUTS),
             "required_sensors": [],
         }
