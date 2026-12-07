@@ -15,7 +15,14 @@ from storage.archive import ArchiveStore
 
 def make_engine(seed=1, **overrides):
     # The opt-in mechanisms are switched on here so they are exercised.
-    config = {"archive_enabled": False, "mutation_self_adaptive": True, "hall_of_fame_enabled": True}
+    # v0.10 rebirth is pinned off here: this test checks the species-floor order.
+    config = {
+        "archive_enabled": False,
+        "mutation_self_adaptive": True,
+        "hall_of_fame_enabled": True,
+        "rebirth_on_extinction": False,
+        "champions_dir": tempfile.mkdtemp(prefix="champ_"),
+    }
     config.update(overrides)
     return SimulationEngine(
         seed=seed,
