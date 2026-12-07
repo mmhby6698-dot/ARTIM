@@ -1,10 +1,15 @@
+import logging
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
+from core.version import __version__
 from evaluation.benchmark import evaluate_architecture
 from god_mode.controller import GodController
 from multiverse.manager import MultiverseManager
 from security.sandbox import SecuritySandbox
+
+LOGGER = logging.getLogger(__name__)
+MAX_CONSECUTIVE_LOOP_ERRORS = 5
 
 _ARCH_COLORS = {
     "graph": "#2f5fd0",
@@ -18,7 +23,7 @@ _ARCH_COLORS = {
 class BazoShoGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه 0.8 + لایه 0.7")
+        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s (۰.۸ + لایه ۰.۷)" % __version__)
         self.root.geometry("1180x760")
 
         self.multiverse = MultiverseManager()
@@ -32,6 +37,8 @@ class BazoShoGUI:
         except (TypeError, ValueError):
             self.tick_delay = 200
         self.selected_org_id = None
+        self.status_message = ""
+        self.loop_errors = 0
 
         self._setup_ui()
         self.update_canvas()
@@ -186,10 +193,31 @@ class BazoShoGUI:
         self.update_stats()
 
     def loop_simulation(self):
-        if self.is_running:
+        """One scheduled tick. An exception never kills the loop silently.
+
+        The error is logged and shown in the stats panel. The loop keeps running
+        (the next tick may well succeed); after ``MAX_CONSECUTIVE_LOOP_ERRORS``
+        failures in a row it pauses cleanly instead of spamming the same error.
+        """
+        if not self.is_running:
+            return
+        try:
             self.multiverse.advance_world(self.multiverse.active_id)
             self.update_canvas()
             self.update_stats()
+            self.loop_errors = 0
+        except Exception as exc:  # noqa: BLE001 - keep the UI alive, report the error
+            self.loop_errors = getattr(self, "loop_errors", 0) + 1
+            LOGGER.exception("simulation tick failed (%d in a row)", self.loop_errors)
+            self.status_message = "خطا در تیک: %s: %s" % (type(exc).__name__, exc)
+            if self.loop_errors >= MAX_CONSECUTIVE_LOOP_ERRORS:
+                self.is_running = False
+                self.status_message += " — شبیه‌سازی پس از %d خطای پیاپی متوقف شد" % self.loop_errors
+            try:
+                self.update_stats()
+            except Exception:  # noqa: BLE001 - the stats panel itself may be what is failing
+                LOGGER.exception("could not refresh the stats panel after a tick error")
+        if self.is_running:
             self.root.after(self.tick_delay, self.loop_simulation)
 
     # ----------------------------------------------------------------- render
@@ -237,7 +265,7 @@ class BazoShoGUI:
             "گونه‌های زنده: %d | شاخص تنوع: %s\n"
             "خطاهای ثبت‌شده: %d\n"
             "زمان آخرین تیک: %.2f ms\n"
-            "نسخه: 0.3 (تکامل و ترکیب معماری‌ها)"
+            "نسخه: %s (تکامل و ترکیب معماری‌ها)%s"
         ) % (
             self.engine.tick_count,
             alive_count,
@@ -248,6 +276,8 @@ class BazoShoGUI:
             self.engine.diversity_index(),
             len(self.engine.error_log),
             self.engine.last_step_seconds * 1000.0,
+            __version__,
+            ("\nوضعیت: %s" % self.status_message) if self.status_message else "",
         )
         self.lbl_stats.config(text=text)
 
