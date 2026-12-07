@@ -7,6 +7,8 @@ an old config file keeps working and a missing file cannot crash the world.
 import json
 import os
 
+from core.paths import resolve_path
+
 DEFAULT_CONFIG = {
     # world
     "world_width": 50,
@@ -33,9 +35,11 @@ DEFAULT_CONFIG = {
     "multi_parent_chance": 0.25,
     "mating_radius": 3,
     "diversity_preference": 0.7,
-    "species_floor": 0,
+    "species_floor": 10,
     "species_registry_limit": 200,
     "genealogy_memory_limit": 20000,
+    "dead_archive_limit": 500,
+    "archived_id_limit": 5000,
     "archive_dir": "archive",
     "archive_enabled": True,
     "hybrid_evaluation": True,
@@ -55,6 +59,7 @@ DEFAULT_CONFIG = {
 def load_config(path="config.json"):
     """Load config, layering a file over the defaults; never raises."""
     config = dict(DEFAULT_CONFIG)
+    path = resolve_path(path)
     if not path or not os.path.exists(path):
         return config
     try:

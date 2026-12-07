@@ -17,6 +17,8 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from core.paths import resolve_path
+
 __all__ = ["ArchiveStore"]
 
 _KIND = re.compile(r"[^a-z0-9_]+")
@@ -24,7 +26,7 @@ _KIND = re.compile(r"[^a-z0-9_]+")
 
 class ArchiveStore:
     def __init__(self, directory: str = "archive", enabled: bool = True, flush_threshold: int = 20) -> None:
-        self.directory = directory or "archive"
+        self.directory = resolve_path(directory or "archive")
         self.enabled = bool(enabled)
         self.flush_threshold = max(1, int(flush_threshold))
         self._buffers: Dict[str, List[Dict[str, Any]]] = {}

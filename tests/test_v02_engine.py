@@ -2,8 +2,6 @@ import os
 import unittest
 
 from core.engine import SimulationEngine
-from entity.organism import Organism
-from tests.helpers import BrokenArchitecture, ConstantArchitecture
 
 
 class EngineTests(unittest.TestCase):
@@ -34,24 +32,14 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(layout(seed, 12), layout(seed, 12), "after 12 ticks")
             self.assertNotEqual(layout(seed, 1), layout(seed + 100, 1), "different seeds must differ")
 
-    def test_same_seed_reproduces_the_world(self):
-        # Regression: the resource layout used to draw from the global ``random``
-        # module, so two engines with the same seed got different worlds and the
-        # evolution stream was shifted by how many resources had been spawned.
-        def layout(seed, ticks):
+    def test_different_seeds_give_different_layouts(self):
+        # Complements the reproducibility regression above: the seed must really
+        # drive the world, not just be accepted and ignored.
+        layouts = set()
+        for seed in range(6):
             engine = SimulationEngine(seed=seed)
-            for _ in range(ticks):
-                engine.step()
-            return (
-                tuple(sorted(str(key) for key in engine.env.resources)),
-                tuple(sorted(organism.arch_type for organism in engine.organisms)),
-                len(engine.organisms),
-            )
-
-        for seed in (0, 1, 2, 7):
-            self.assertEqual(layout(seed, 1), layout(seed, 1), "initial layout")
-            self.assertEqual(layout(seed, 12), layout(seed, 12), "after 12 ticks")
-            self.assertNotEqual(layout(seed, 1), layout(seed + 100, 1), "different seeds must differ")
+            layouts.add(tuple(sorted(str(key) for key in engine.env.resources)))
+        self.assertGreaterEqual(len(layouts), 5)
 
     def test_ticks_do_not_raise(self):
         engine = self.make_engine()

@@ -7,7 +7,7 @@ from storage.genealogy import Genealogy
 def make_organism(identifier, generation=1, parents=None):
     organism = Organism(generation=generation, parents=parents)
     organism.id = identifier
-    organism.arch_type  # touch property
+    assert organism.arch_type  # touch property
     return organism
 
 

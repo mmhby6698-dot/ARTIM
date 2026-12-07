@@ -101,12 +101,14 @@ class SpeciesEngineTests(unittest.TestCase):
         self.engine = make_engine(self._temp.name, seed=2)
         self.engine.organisms = []
         self.engine.laws.set_law("multi_parent_chance", 0.0)
+        # The shipped default floor is 10; these tests exercise the floor explicitly.
+        self.engine.species_floor = 0
 
     def tearDown(self):
         self._temp.cleanup()
 
     def test_species_floor_restores_an_extinct_species(self):
-        graph = self.engine.spawn_organism(5, 5, arch_type="graph")
+        self.engine.spawn_organism(5, 5, arch_type="graph")
         reflex = self.engine.spawn_organism(6, 5, arch_type="reflex")
         self.engine.step()
         self.assertIn("reflex", self.engine.population_by_arch())

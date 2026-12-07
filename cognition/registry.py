@@ -109,8 +109,8 @@ from cognition.declarative import (  # noqa: E402
     StateMachineArchitecture,
 )
 from cognition.hybrid import CompositeArchitecture  # noqa: E402
-from cognition.planning import PlanningArchitecture  # noqa: E402
-from cognition.rule_learning import AdaptiveArchitecture  # noqa: E402
+from cognition.planning import PlanningArchitecture  # noqa: E402,F401 - registers itself
+from cognition.rule_learning import AdaptiveArchitecture  # noqa: E402,F401 - registers itself
 
 register_architecture(GraphArchitecture)
 register_architecture(RuleTableArchitecture)
