@@ -11,7 +11,7 @@
 | ✗ | پیاده‌سازی نشده (حتی اگر در مستندات نسخه ۰.۱ ادعا شده باشد) |
 | ⏳ | برنامه‌ریزی‌شده برای نسخه‌های بعدی |
 
-آزمون‌ها: `py -3 -m unittest discover -s tests -t .` — نتیجه ثبت‌شده: ۳۲۱ آزمون، OK (`docs/TEST_LOG.md`).
+آزمون‌ها: `py -3 -m unittest discover -s tests -t .` — نتیجه ثبت‌شده: ۳۳۲ آزمون، OK (`docs/TEST_LOG.md`).
 
 ---
 
@@ -64,7 +64,7 @@
 | B8 | ترتیب ارزیابی نادرست گراف | رفع شد (۰.۲) |
 | B9 | `max_age` و `physics_friction` بی‌اثر | ⏳ ۰.۵ |
 | B10 | اسنپ‌شات‌های سنگین RAM | ◐ ذخیره هر جهان روی دیسک (۰.۸)؛ تاریخچه RAM هنوز محدود |
-| B11 | نبود آزمون | ۳۲۱ آزمون (۰.۱۴.۰) |
+| B11 | نبود آزمون | ۳۳۲ آزمون (۰.۱۵.۰) |
 | B12 | استارترهای شناختی نزدیک غذا می‌ایستند | ثبت شد؛ تغییر نکرد (۰.۸) |
 
 ---
@@ -239,6 +239,17 @@
 | بدون جفت‌شدن با fitness/انتخاب | ✅ | — | `test_stm_not_used_for_selection` |
 
 جزئیات: `docs/stm_v0.14.md`.
+
+
+
+## ۷. نسخه ۰.۱۵ — زیرلایهٔ هوش (فیزیک)
+
+| قابلیت | وضعیت | محل کد | آزمون |
+|---|---|---|---|
+| سر پیش‌بینی + خطای mismatch | ✅ | `cognition/open_net.py` | `tests/test_v015_substrate.py` |
+| push/mark/carry/share/teach | ✅ | `entity/organism.py`, `world/traces.py` | همان |
+| مشاهده بدون انتخاب | ✅ | `open_observation_stats` | `test_metrics_not_in_selection_path` |
+| فشار config / natal STM | ✅ | `config.json`, `core/engine.py` | همان |
 
 ## ۵. نتیجه آزمون‌ها
 

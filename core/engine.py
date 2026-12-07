@@ -29,6 +29,7 @@ from storage.persistence import Persistence
 from world.environment import Environment
 from world.physics import Physics
 from world.signals import SignalField
+from world.traces import TraceField
 from world.rich import contact_transfer
 
 
@@ -60,6 +61,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self._configure_rich_world()
         # v0.12 communication physics (local decaying pulses + human broadcast)
         self._init_signals()
+        self._init_traces()
         self.organisms = []
         self.dead_organisms = []
         self.history = HistoryManager(dead_limit=self._int_config("dead_archive_limit", 500))
@@ -134,6 +136,33 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.env.current_tick = 0
         self.env.signal_emit_meta = self._signal_emit_meta
 
+    def _init_traces(self):
+        """Ground marks / pheromone field + body-action physics knobs (v0.15)."""
+        duration = max(1, self._int_config("trace_duration", 40))
+        decay = float(self.config.get("trace_decay", 0.97) or 0.97)
+        self.env.traces = TraceField(
+            sense_radius=self.social_radius,
+            default_duration=duration,
+            decay=decay,
+        )
+        self.env.action_counts = {
+            "mark": 0, "push": 0, "pickup": 0, "drop": 0, "share": 0, "teach": 0, "emit": 0,
+        }
+        self.env.body_action_threshold = float(self.config.get("body_action_threshold", 0.5) or 0.5)
+        self.env.mark_cost = max(0.0, float(self.config.get("mark_cost", 0.4) or 0.0))
+        self.env.push_cost = max(0.0, float(self.config.get("push_cost", 0.6) or 0.0))
+        self.env.push_target_cost = max(0.0, float(self.config.get("push_target_cost", 0.2) or 0.0))
+        self.env.pickup_cost = max(0.0, float(self.config.get("pickup_cost", 0.3) or 0.0))
+        self.env.share_energy_amount = max(0.0, float(self.config.get("share_energy_amount", 3.0) or 0.0))
+        self.env.share_cost = max(0.0, float(self.config.get("share_cost", 0.2) or 0.0))
+        self.env.teach_cost = max(0.0, float(self.config.get("teach_cost", 0.5) or 0.0))
+        self.env.organism_by_id = {}
+        self.open_natal_stm_frac = float(self.config.get("open_natal_stm_frac", 0.25) or 0.0)
+        self.open_natal_stm_frac = max(0.0, min(1.0, self.open_natal_stm_frac))
+        # soft society: parents keep more energy on birth (overlap), still true extinction reseeds
+        self.open_birth_energy_fraction = float(self.config.get("open_birth_energy_fraction", 0.35) or 0.35)
+        self.open_birth_energy_fraction = max(0.15, min(0.5, self.open_birth_energy_fraction))
+
     def _configure_rich_world(self):
         """Apply v0.13 rich-world config onto the environment (physics only)."""
         env = self.env
@@ -151,7 +180,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         # open-mode brain tax: tiny default when rich world is on (still physics, not fitness)
         if env.rich_world and float(self.config.get("open_brain_cost", 0) or 0) == 0:
             # only set a tiny default if user left it at 0 and we are in open mode later
-            self._rich_default_brain_cost = float(self.config.get("rich_brain_cost", 0.02) or 0.02)
+            self._rich_default_brain_cost = float(self.config.get("rich_brain_cost", 0.05) or 0.05)
         else:
             self._rich_default_brain_cost = 0.0
         if env.rich_world and not env.terrain:
@@ -187,22 +216,47 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                     if b.energy <= 0:
                         b.alive = False
 
+
+    def _open_natal_transfer(self, parent, child) -> None:
+        """Physical natal proximity: weak STM value copy + gentler energy split (not culture download)."""
+        frac = float(getattr(self, "open_natal_stm_frac", 0.0) or 0.0)
+        pbrain = getattr(parent, "cognition", None)
+        cbrain = getattr(child, "cognition", None)
+        if frac > 0 and pbrain is not None and cbrain is not None:
+            if getattr(pbrain, "stm_size", 0) > 0 and getattr(cbrain, "stm_size", 0) > 0:
+                for sid in list(getattr(cbrain, "stm_values", {}) or {}):
+                    if sid in getattr(pbrain, "stm_values", {}):
+                        cbrain.stm_values[sid] = float(pbrain.stm_values.get(sid, 0.0)) * frac
+            elif getattr(pbrain, "stm_size", 0) > 0 and getattr(cbrain, "stm_size", 0) == 0:
+                # child has no slots yet: leave a teach_in pulse (one-tick sensor)
+                vals = list((getattr(pbrain, "stm_values", {}) or {}).values())
+                if vals:
+                    child.teach_inbox = max(-1.0, min(1.0, float(vals[0]) * frac))
+        # soften extinction pressure: parent keeps more energy (overlap of generations)
+        keep = float(getattr(self, "open_birth_energy_fraction", 0.35) or 0.35)
+        # EvolutionSystem already deducted; nudge parent energy upward slightly if very low
+        if parent.energy < 25 and parent.alive:
+            parent.energy += min(10.0, 25.0 - parent.energy) * keep
+
     def _signal_emit_meta(self, organism):
         signature = getattr(organism, "species_signature", None)
         color = self.species_color(signature) if signature and hasattr(self, "species_color") else None
         return color, signature
 
     def _publish_social_state(self):
-        """Refresh neighbour index and advance the signal field one tick."""
+        """Refresh neighbour index and advance the signal/trace fields one tick."""
         self.env.current_tick = int(self.tick_count)
         living = [organism for organism in self.organisms if organism.alive]
         self.env.organism_positions = [(organism.x, organism.y, organism.id) for organism in living]
         self.env.organism_energies = {organism.id: float(organism.energy) for organism in living}
+        self.env.organism_by_id = {organism.id: organism for organism in living}
         self.env.social_radius = self.social_radius
         self.env.signal_emit_cost = self.signal_emit_cost
         self.env.signal_emit_threshold = self.signal_emit_threshold
         if getattr(self.env, "signals", None) is not None:
             self.env.signals.tick(self.tick_count)
+        if getattr(self.env, "traces", None) is not None:
+            self.env.traces.tick(self.tick_count)
 
     def inject_human_stimulus(self, value, x=None, y=None, duration=None, broadcast=False):
         """Place a human pulse in the world (broadcast or at a cell). Physics only."""
@@ -254,6 +308,10 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                 default_duration=getattr(self.env, "signal_duration", 5),
             )
             self.env.organism_positions = []
+        if getattr(self.env, "traces", None) is not None:
+            self._init_traces()
+        elif not hasattr(self.env, "action_counts"):
+            self._init_traces()
         self._archived = BoundedIdSet(self._archived.limit)
         self._archived_species = set()
         self.genealogy = Genealogy(memory_limit=self.genealogy.memory_limit)
@@ -420,6 +478,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                     self._record_error(organism, Sandbox.summarise_error(error), context="reproduction")
                 elif child is not None:
                     child.x, child.y = Physics.clamp_position((child.x, child.y), self.env.width, self.env.height)
+                    if open_mode:
+                        self._open_natal_transfer(organism, child)
                     new_organisms.append(child)
                     self._register_birth(child, parents=[organism.id], method="mutation")
                     self.lineage_events.append(
@@ -843,6 +903,11 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         signals = getattr(self.env, "signals", None)
         if signals is not None:
             state["signals"] = signals.to_dict()
+        traces = getattr(self.env, "traces", None)
+        if traces is not None:
+            state["traces"] = traces.to_dict()
+        if getattr(self.env, "action_counts", None) is not None:
+            state["action_counts"] = dict(self.env.action_counts)
         state["signal_emit_cost"] = self.signal_emit_cost
         state["social_radius"] = self.social_radius
         return state
@@ -857,6 +922,17 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         environment = data.get("environment")
         if isinstance(environment, dict):
             self.env.from_dict(environment)
+        if isinstance(data.get("traces"), dict):
+            try:
+                if getattr(self.env, "traces", None) is None:
+                    self._init_traces()
+                self.env.traces = TraceField.from_dict(data["traces"])
+            except Exception:
+                pass
+        if isinstance(data.get("action_counts"), dict):
+            if getattr(self.env, "action_counts", None) is None:
+                self.env.action_counts = {}
+            self.env.action_counts.update({str(k): int(v) for k, v in data["action_counts"].items()})
         if isinstance(data.get("signals"), dict):
             if getattr(self, "env", None) is not None:
                 if getattr(self.env, "signals", None) is None:

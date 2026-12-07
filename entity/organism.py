@@ -73,6 +73,18 @@ class Organism:
         "resource_kind_rich",
         "resource_kind_toxic",
         "neighbor_energy_delta",
+        # v0.15 prediction / marks / carry / teach
+        "pred_err_energy",
+        "pred_err_food",
+        "mark_value",
+        "mark_strength",
+        "mark_dx",
+        "mark_dy",
+        "mark_dist",
+        "mark_here",
+        "mark_here_value",
+        "carrying",
+        "teach_in",
     )
 
     def __init__(
@@ -112,6 +124,10 @@ class Organism:
             or {"origin": "created", "parents": list(self.parents), "tick": int(tick)}
         )
         self.alive = True
+        self.carrying_amount = 0.0
+        self.carrying_kind = None
+        self.teach_inbox = 0.0
+        self.last_body_events = []
 
         self.limits = limits or Limits()
         if architecture is None:
@@ -271,6 +287,20 @@ class Organism:
             dim = 1.0 - 0.5 * float(environment.night_intensity())
             for key in ("signal_strength", "signal_here", "human_strength", "human_broadcast_strength"):
                 sensors[key] = float(sensors.get(key, 0.0)) * dim
+        # v0.15 ground marks
+        mark_sensors = {
+            "mark_value": 0.0, "mark_strength": 0.0, "mark_dx": 0.0, "mark_dy": 0.0,
+            "mark_dist": 1.0, "mark_here": 0.0, "mark_here_value": 0.0,
+        }
+        traces = getattr(environment, "traces", None)
+        if traces is not None:
+            mark_sensors = traces.sense_at(self.x, self.y, radius=sense_radius)
+        sensors.update(mark_sensors)
+        sensors["carrying"] = 1.0 if float(getattr(self, "carrying_amount", 0.0) or 0.0) > 0 else 0.0
+        sensors["teach_in"] = float(getattr(self, "teach_inbox", 0.0) or 0.0)
+        # prediction errors filled by open_net.observe; placeholders for other brains
+        sensors.setdefault("pred_err_energy", 0.0)
+        sensors.setdefault("pred_err_food", 0.0)
         return sensors
 
     def perceive_and_act(self, environment):
@@ -291,6 +321,8 @@ class Organism:
         self.memory.record_visit(self.x, self.y)
 
         self.cognition.observe(sensors)
+        # teach_in is a one-tick physical write; clear after observe so it does not stick
+        self.teach_inbox = 0.0
         action = self.cognition.decide()
         self.last_action = action
 
@@ -326,6 +358,34 @@ class Organism:
         if len(self.history) > self.HISTORY_LIMIT:
             del self.history[: len(self.history) - self.HISTORY_LIMIT]
         return result
+
+    def _note_body(self, environment, kind):
+        events = getattr(self, "last_body_events", None)
+        if events is None:
+            self.last_body_events = []
+            events = self.last_body_events
+        events.append(kind)
+        self.last_body_events = events[-12:]
+        counts = getattr(environment, "action_counts", None)
+        if isinstance(counts, dict):
+            counts[kind] = int(counts.get(kind, 0) or 0) + 1
+
+    def _find_adjacent_neighbor(self, environment):
+        positions = getattr(environment, "organism_positions", None) or ()
+        best = None
+        best_dist = 1e9
+        for ox, oy, oid in positions:
+            if oid == self.id:
+                continue
+            dist = Physics.distance((self.x, self.y), (ox, oy))
+            if dist <= 1.01 and dist < best_dist:
+                best_dist = dist
+                best = (ox, oy, oid, dist)
+        return best
+
+    def _lookup_organism(self, environment, oid):
+        registry = getattr(environment, "organism_by_id", None) or {}
+        return registry.get(oid)
 
     def apply_action(self, action, environment):
         """Apply the contract action to the world. Metabolism is body-level."""
@@ -380,10 +440,120 @@ class Organism:
                 species=species,
             )
             emitted = True
+            self._note_body(environment, "emit")
             self.memory_store["last_emit_age"] = self.age
             self.memory_store["last_emit_value"] = emit_value
 
-        if here in environment.resources:
+        # v0.15 richer body channels (physics only; thresholds from environment)
+        body_threshold = float(getattr(environment, "body_action_threshold", 0.5) or 0.5)
+        tick_now = int(getattr(environment, "current_tick", self.age) or self.age)
+        did_body = None
+
+        def _chan(name):
+            try:
+                return float(channels.get(name, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        # mark / pheromone deposit
+        if _chan("mark") > body_threshold and getattr(environment, "traces", None) is not None:
+            cost = float(getattr(environment, "mark_cost", 0.4) or 0.0)
+            if cost > 0:
+                self.energy -= cost
+            environment.traces.deposit(self.x, self.y, _chan("mark"), tick=tick_now, source_id=self.id)
+            self._note_body(environment, "mark")
+            did_body = did_body or "marked"
+
+        # push adjacent neighbour
+        if _chan("push") > body_threshold:
+            neighbor = self._find_adjacent_neighbor(environment)
+            if neighbor is not None:
+                ox, oy, oid, _dist = neighbor
+                other = self._lookup_organism(environment, oid)
+                if other is not None and getattr(other, "alive", False):
+                    cost = float(getattr(environment, "push_cost", 0.6) or 0.0)
+                    if cost > 0:
+                        self.energy -= cost
+                    # displace away from pusher (or along mover intent)
+                    dx = 0 if ox == self.x else (1 if ox > self.x else -1)
+                    dy = 0 if oy == self.y else (1 if oy > self.y else -1)
+                    if action.move[0] or action.move[1]:
+                        dx, dy = int(action.move[0]), int(action.move[1])
+                    target = Physics.clamp_position((other.x + dx, other.y + dy), environment.width, environment.height)
+                    if not environment.is_blocked(target):
+                        other.x, other.y = target
+                        # slight energy jostle (momentum cost on target too)
+                        other.energy -= float(getattr(environment, "push_target_cost", 0.2) or 0.0)
+                    self._note_body(environment, "push")
+                    did_body = did_body or "pushed"
+
+        # pickup one resource bundle
+        if _chan("pickup") > body_threshold and float(getattr(self, "carrying_amount", 0.0) or 0.0) <= 0:
+            if here in environment.resources:
+                cost = float(getattr(environment, "pickup_cost", 0.3) or 0.0)
+                if cost > 0:
+                    self.energy -= cost
+                available = environment.resources[here]
+                taken = min(10, available)
+                kind = environment.resource_kind_at(here) if hasattr(environment, "resource_kind_at") else "food"
+                environment.remove_resource(here, taken)
+                self.carrying_amount = float(taken)
+                self.carrying_kind = kind
+                self._note_body(environment, "pickup")
+                did_body = "picked"
+
+        # drop carried resource
+        if _chan("drop") > body_threshold and float(getattr(self, "carrying_amount", 0.0) or 0.0) > 0:
+            amount = float(self.carrying_amount)
+            kind = self.carrying_kind or "food"
+            if hasattr(environment, "add_resource"):
+                environment.add_resource(here, amount, kind=kind)
+            else:
+                environment.resources[here] = environment.resources.get(here, 0) + amount
+            self.carrying_amount = 0.0
+            self.carrying_kind = None
+            self._note_body(environment, "drop")
+            did_body = did_body or "dropped"
+
+        # share energy with adjacent neighbour (symmetric capability; either side may give)
+        if _chan("share") > body_threshold:
+            neighbor = self._find_adjacent_neighbor(environment)
+            if neighbor is not None:
+                _ox, _oy, oid, _d = neighbor
+                other = self._lookup_organism(environment, oid)
+                amount = float(getattr(environment, "share_energy_amount", 3.0) or 3.0)
+                fee = float(getattr(environment, "share_cost", 0.2) or 0.0)
+                if other is not None and getattr(other, "alive", False) and self.energy > amount + fee + 1.0:
+                    self.energy -= (amount + fee)
+                    other.energy += amount
+                    self._note_body(environment, "share")
+                    did_body = did_body or "shared"
+
+        # teach: write a value into neighbour sensors/STM (energy-cost physical channel)
+        if _chan("teach") > body_threshold:
+            neighbor = self._find_adjacent_neighbor(environment)
+            if neighbor is not None:
+                _ox, _oy, oid, _d = neighbor
+                other = self._lookup_organism(environment, oid)
+                cost = float(getattr(environment, "teach_cost", 0.5) or 0.0)
+                if other is not None and getattr(other, "alive", False) and self.energy > cost + 1.0:
+                    if cost > 0:
+                        self.energy -= cost
+                    value = max(-1.0, min(1.0, _chan("teach")))
+                    other.teach_inbox = value
+                    # if neighbour has STM slots, blend into s0 as physical write
+                    brain = getattr(other, "cognition", None)
+                    if brain is not None and getattr(brain, "stm_size", 0) > 0:
+                        sid = "s0"
+                        if sid in getattr(brain, "stm_values", {}):
+                            old = float(brain.stm_values.get(sid, 0.0))
+                            brain.stm_values[sid] = 0.7 * old + 0.3 * value
+                    self._note_body(environment, "teach")
+                    did_body = did_body or "taught"
+
+
+        # auto-eat ground resources unless we just picked them up this tick
+        if here in environment.resources and did_body != "picked":
             available = environment.resources[here]
             collected = min(15, available)
             if hasattr(environment, "energy_for_resource"):
@@ -399,6 +569,8 @@ class Organism:
                 environment.resource_kind_at(here) if hasattr(environment, "resource_kind_at") else "food"
             )
             result = "ate"
+        elif did_body:
+            result = did_body
         elif emitted:
             result = "emitted"
         elif action.rest:
@@ -458,6 +630,8 @@ class Organism:
             "species": self.species_signature,
             "arch_history": self.arch_history.to_dict(),
             "memory_store": self.memory_store,
+            "carrying_amount": float(getattr(self, "carrying_amount", 0.0) or 0.0),
+            "carrying_kind": getattr(self, "carrying_kind", None),
             "history": self.history,
             "mutation_log": self.mutation_log[-10:],
             "memory": self.memory.to_dict(),
@@ -499,6 +673,12 @@ class Organism:
         organism.alive = bool(data.get("alive", True))
         memory = data.get("memory_store")
         organism.memory_store = dict(memory) if isinstance(memory, dict) else {}
+        try:
+            organism.carrying_amount = float(data.get("carrying_amount", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            organism.carrying_amount = 0.0
+        organism.carrying_kind = data.get("carrying_kind")
+        organism.teach_inbox = 0.0
         history = data.get("history")
         organism.history = list(history) if isinstance(history, list) else []
         if isinstance(data.get("arch_history"), dict):
