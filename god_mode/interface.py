@@ -290,10 +290,35 @@ class BazoShoGUI:
             return engine.species_color(organism.species_signature)
         return _ARCH_COLORS.get(organism.arch_type, "#555555")
 
+
+    def _canvas_scale(self):
+        """Pixels per world cell, based on the *actual* canvas widget size.
+
+        The canvas is packed with expand=True, so its real size differs from the
+        requested 660x580. Drawing with the requested size pushed the right and
+        bottom edges (and any organism standing there) outside the visible area
+        on smaller windows.
+        """
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        if width <= 1:
+            width = self.canvas_width
+        if height <= 1:
+            height = self.canvas_height
+        return width / float(self.engine.env.width), height / float(self.engine.env.height), width, height
+
     def update_canvas(self):
+        if getattr(self, "_drawing_canvas", False):
+            return
+        self._drawing_canvas = True
+        try:
+            self._draw_world()
+        finally:
+            self._drawing_canvas = False
+
+    def _draw_world(self):
         self.canvas.delete("all")
-        w_scale = self.canvas_width / self.engine.env.width
-        h_scale = self.canvas_height / self.engine.env.height
+        w_scale, h_scale, view_w, view_h = self._canvas_scale()
         env = self.engine.env
 
         # v0.13 terrain / hazard overlay
@@ -311,7 +336,7 @@ class BazoShoGUI:
                         fill=colors.get(code, "#eeeeee"), outline="",
                     )
         if getattr(env, "rich_world", False) and getattr(env, "storm_active", lambda: False)():
-            self.canvas.create_rectangle(0, 0, self.canvas_width, 8, fill="#5d6d7e", outline="")
+            self.canvas.create_rectangle(0, 0, view_w, 8, fill="#5d6d7e", outline="")
 
         for pos in env.resources:
             x1 = pos[0] * w_scale
@@ -593,8 +618,7 @@ class BazoShoGUI:
 
     # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
-        w_scale = self.canvas_width / self.engine.env.width
-        h_scale = self.canvas_height / self.engine.env.height
+        w_scale, h_scale, _vw, _vh = self._canvas_scale()
         world_x = int(event.x / w_scale)
         world_y = int(event.y / h_scale)
         if getattr(self, "_select_on_click", False):

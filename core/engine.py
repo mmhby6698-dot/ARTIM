@@ -173,6 +173,19 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         env.night_metabolism_bonus = max(0.0, float(self.config.get("night_metabolism_bonus", 0.5) or 0.0))
         env.storm_interval = max(0, self._int_config("storm_interval", 200))
         env.storm_drain = max(0.0, float(self.config.get("storm_drain", 2.0) or 0.0))
+        # v0.15.1: resource-kind weights are config knobs (gentler world: less toxic)
+        weights = {
+            "food": self.config.get("food_weight"),
+            "rich": self.config.get("rich_food_weight"),
+            "toxic": self.config.get("toxic_weight"),
+        }
+        for kind, weight in weights.items():
+            if weight is None or kind not in env.resource_table:
+                continue
+            try:
+                env.resource_table[kind]["weight"] = max(0.0, float(weight))
+            except (TypeError, ValueError):
+                pass
         self.contact_enabled = bool(self.config.get("contact_energy_enabled", True))
         self.contact_ratio = float(self.config.get("contact_ratio", 1.25) or 1.25)
         self.contact_steal = float(self.config.get("contact_steal", 4.0) or 0.0)
