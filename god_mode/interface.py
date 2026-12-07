@@ -430,19 +430,28 @@ class BazoShoGUI:
         living = [o for o in engine.organisms if o.alive]
         mean_conn = sum(o.cognition.connection_count() for o in living) / len(living) if living else 0.0
         mem = engine.open_memory_stats() if hasattr(engine, "open_memory_stats") else {}
+        obs = engine.open_observation_stats() if hasattr(engine, "open_observation_stats") else {}
         self.lbl_open.config(text=(
             "حالت: تکامل آزاد | بذر تصادفی (seed): %s\n"
             "دوره (Era): %d | تیک‌های این دوره: %d | زنده: %d | تولدها: %d\n"
             "بیشترین عمر این دوره: %d | میانگین عمر این دوره: %s\n"
             "بیشترین عمر تاکنون: %s | بیشترین نسل: %d\n"
             "اندازهٔ مغز (میانگین زنده‌ها): %.1f اتصال | دوره‌های پایان‌یافته: %d\n"
-            "حافظهٔ کوتاه‌مدت (مشاهده): میانگین اسلات %.2f | با حافظه: %s | فعالیت %.3f | نوشتن %.3f"
+            "حافظهٔ کوتاه‌مدت (مشاهده): میانگین اسلات %.2f | با حافظه: %s | فعالیت %.3f | نوشتن %.3f\n"
+            "—— مشاهده (بدون اثر روی انتخاب) ——\n"
+            "خطای پیش‌بینی میانگین: %.3f | اثر: %s | علامت: %s | هل: %s | اشتراک: %s | آموزش: %s\n"
+            "سیگنال‌ها: %s (نرخ %.3f) | گونه‌های زنده: %s | ردپا روی زمین: %s"
         ) % (
             engine.seed, current["era"], current["duration"], len(living), current["births"],
             current["max_lifespan"], current["mean_lifespan"], best_ever.get("lifespan", "—"),
             current["max_generation"], mean_conn, len(done),
             float(mem.get("mean_stm_size", 0.0)), int(mem.get("with_stm", 0)),
             float(mem.get("mean_stm_activity", 0.0)), float(mem.get("mean_stm_write", 0.0)),
+            float(obs.get("mean_pred_err", 0.0)),
+            int(obs.get("emit_count", 0)), int(obs.get("mark_count", 0)),
+            int(obs.get("push_count", 0)), int(obs.get("share_count", 0)), int(obs.get("teach_count", 0)),
+            int(obs.get("emit_count", 0)), float(obs.get("signal_rate", 0.0)),
+            int(obs.get("species_alive", 0)), int(obs.get("trace_marks", 0)),
         ))
         tree = engine.open_species_tree_summary()
         self.lbl_open_tree.config(text=(
@@ -553,11 +562,13 @@ class BazoShoGUI:
             engine._publish_social_state()
             sensors = focus._sense(engine.env)
             stm = focus.cognition.stm_stats() if hasattr(focus.cognition, "stm_stats") else {}
+            pred = focus.cognition.prediction_stats() if hasattr(focus.cognition, "prediction_stats") else {}
             self.lbl_comm_focus.config(text=(
                 "موجود متمرکز: %s | گونه: %s | انرژی: %.1f | سن: %s\n"
                 "همسایه‌ها: %s | نزدیک‌ترین: فاصله %s\n"
                 "سیگنال محلی: مقدار %.2f شدت %.2f | پالس انسان: %.2f (سراسری %.2f)\n"
-                "حافظهٔ کوتاه‌مدت: %s اسلات | فعالیت %.3f | نوشتن %.3f | decay %.2f"
+                "حافظهٔ کوتاه‌مدت: %s اسلات | فعالیت %.3f | نوشتن %.3f | decay %.2f\n"
+                "پیش‌بینی: خطا %.3f | حمل بار: %s | علامت محلی: %.2f"
             ) % (
                 focus.id, focus.species_signature, focus.energy, focus.age,
                 int(sensors.get("nearby_organisms", 0)),
@@ -566,6 +577,9 @@ class BazoShoGUI:
                 sensors.get("human_value", 0.0), sensors.get("human_broadcast", 0.0),
                 stm.get("stm_size", 0), stm.get("stm_activity", 0.0),
                 stm.get("stm_write_activity", 0.0), stm.get("stm_decay", 0.0),
+                float(pred.get("pred_err_mean", 0.0)),
+                ("بله" if float(getattr(focus, "carrying_amount", 0.0) or 0.0) > 0 else "خیر"),
+                float(sensors.get("mark_here_value", sensors.get("mark_value", 0.0)) or 0.0),
             ))
         self.comm_log.delete(0, tk.END)
         for entry in reversed(engine.recent_signals(60)):

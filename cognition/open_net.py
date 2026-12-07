@@ -10,6 +10,8 @@ A deliberately *goal-free* brain for the open evolution mode:
   desired outcome and no score is consulted.
 * The network may grow (new connections, hidden nodes, recurrent memory nodes,
   duplicated nodes) or shrink, always inside the world's :class:`Limits`.
+* v0.15: prediction-error sensors (mismatch physics), richer motor channels
+  (push/mark/carry/share/teach) wired as raw outputs — world physics decides effects.
 * v0.14: an evolvable **short-term / working-memory bank** (``stm_*`` slots) persists
   across ticks. Capacity, decay and wiring mutate; nothing tells the net *what*
   to store.
@@ -78,8 +80,24 @@ OPEN_INPUTS = (
     "human_dy",
     "human_dist",
     "human_broadcast",
+    # v0.15 prediction mismatch + body / marks / teach (physics sensors)
+    "pred_err_energy",
+    "pred_err_food",
+    "mark_value",
+    "mark_strength",
+    "mark_dx",
+    "mark_dy",
+    "mark_dist",
+    "mark_here",
+    "carrying",
+    "teach_in",
 )
-OPEN_OUTPUTS = ("move_x", "move_y", "rest", "reproduce", "emit")
+OPEN_OUTPUTS = (
+    "move_x", "move_y", "rest", "reproduce", "emit",
+    # v0.15 richer body + prediction heads (world ignores unused channels)
+    "push", "mark", "pickup", "drop", "share", "teach",
+    "predict_energy", "predict_food",
+)
 ACTIVATIONS = ("tanh", "relu", "sigmoid", "sin", "identity", "step", "gauss", "abs")
 MUTATION_OPERATORS = (
     "perturb_weights",
@@ -170,6 +188,16 @@ def _inputs_from_sensors(sensors: Dict[str, float]) -> Dict[str, float]:
         "i:human_dy": get("human_dy"),
         "i:human_dist": get("human_dist", 1.0),
         "i:human_broadcast": get("human_broadcast"),
+        "i:pred_err_energy": clamp(get("pred_err_energy"), -3.0, 3.0),
+        "i:pred_err_food": clamp(get("pred_err_food"), -3.0, 3.0),
+        "i:mark_value": get("mark_value"),
+        "i:mark_strength": get("mark_strength"),
+        "i:mark_dx": get("mark_dx"),
+        "i:mark_dy": get("mark_dy"),
+        "i:mark_dist": get("mark_dist", 1.0),
+        "i:mark_here": get("mark_here"),
+        "i:carrying": get("carrying"),
+        "i:teach_in": clamp(get("teach_in"), -1.0, 1.0),
     }
 
 
@@ -202,6 +230,10 @@ class OpenNetArchitecture(CognitiveArchitecture):
         self.stm_slots: Dict[str, Dict[str, Any]] = {}  # sid -> {decay, bias}
         self.stm_values: Dict[str, float] = {}
         self._stm_write_activity = 0.0
+        # v0.15 prediction heads (cached; error is mismatch physics next tick)
+        self._last_pred: Dict[str, float] = {}
+        self._pred_errors: Dict[str, float] = {"energy": 0.0, "food": 0.0}
+        self._pred_err_mean = 0.0
 
     # ------------------------------------------------------------ creation
     @classmethod
@@ -292,7 +324,21 @@ class OpenNetArchitecture(CognitiveArchitecture):
 
     # ----------------------------------------------------------- behaviour
     def observe(self, sensors: Dict[str, float]) -> None:
-        self._last_sensors = dict(sensors or {})
+        sensors = dict(sensors or {})
+        # prediction error = mismatch between last tick's predict_* heads and reality
+        if self._last_pred:
+            actual_e = clamp(sensors.get("energy_ratio", 0.0), 0.0, 3.0)
+            actual_f = clamp(sensors.get("resource_here", 0.0), 0.0, 1.0)
+            err_e = float(self._last_pred.get("energy", 0.0)) - actual_e
+            err_f = float(self._last_pred.get("food", 0.0)) - actual_f
+            self._pred_errors = {"energy": err_e, "food": err_f}
+            self._pred_err_mean = 0.5 * (abs(err_e) + abs(err_f))
+        else:
+            self._pred_errors = {"energy": 0.0, "food": 0.0}
+            self._pred_err_mean = 0.0
+        sensors["pred_err_energy"] = float(self._pred_errors["energy"])
+        sensors["pred_err_food"] = float(self._pred_errors["food"])
+        self._last_sensors = sensors
 
     def _evaluate(self) -> Dict[str, float]:
         self.work_units = 0  # the step budget is per tick
@@ -347,13 +393,27 @@ class OpenNetArchitecture(CognitiveArchitecture):
     def decide(self) -> Action:
         out = self._evaluate()
         self._outputs = out
+        # cache prediction heads for next-tick mismatch sensors (not a fitness signal)
+        self._last_pred = {
+            "energy": float(out.get("predict_energy", 0.0) or 0.0),
+            "food": float(out.get("predict_food", 0.0) or 0.0),
+        }
         action = Action(
-            (step_from_value(out["move_x"], 0.33), step_from_value(out["move_y"], 0.33)),
-            rest=out["rest"] > 0.5,
-            channel_values=dict(out),  # includes emit; world decides whether to place a pulse
+            (step_from_value(out.get("move_x", 0.0), 0.33), step_from_value(out.get("move_y", 0.0), 0.33)),
+            rest=float(out.get("rest", 0.0)) > 0.5,
+            channel_values=dict(out),  # includes emit/push/mark/...; world decides effects
         )
         self.last_action = action
         return action
+
+    def prediction_stats(self) -> Dict[str, float]:
+        return {
+            "pred_err_energy": float(self._pred_errors.get("energy", 0.0)),
+            "pred_err_food": float(self._pred_errors.get("food", 0.0)),
+            "pred_err_mean": float(self._pred_err_mean),
+            "pred_energy": float(self._last_pred.get("energy", 0.0)),
+            "pred_food": float(self._last_pred.get("food", 0.0)),
+        }
 
     def wants_reproduce(self) -> bool:
         return float(self._outputs.get("reproduce", 0.0)) > 0.0
@@ -370,6 +430,9 @@ class OpenNetArchitecture(CognitiveArchitecture):
         self._outputs = {}
         self.stm_values = {sid: 0.0 for sid in self._stm_ids()}
         self._stm_write_activity = 0.0
+        self._last_pred = {}
+        self._pred_errors = {"energy": 0.0, "food": 0.0}
+        self._pred_err_mean = 0.0
 
     def stm_stats(self) -> Dict[str, Any]:
         """Observation-only snapshot of the working-memory bank."""
@@ -589,7 +652,9 @@ class OpenNetArchitecture(CognitiveArchitecture):
                         "terrain_fertile", "terrain_barren", "terrain_hazard", "hazard_here",
                         "day_phase", "night", "storm", "food_near_food", "food_near_rich",
                         "food_near_toxic", "resource_kind_food", "resource_kind_rich",
-                        "resource_kind_toxic", "neighbor_energy_delta"],
+                        "resource_kind_toxic", "neighbor_energy_delta",
+                        "pred_err_energy", "pred_err_food", "mark_value", "mark_strength",
+                        "mark_dx", "mark_dy", "mark_dist", "mark_here", "carrying", "teach_in"],
             "channels": list(OPEN_OUTPUTS),
             "required_sensors": [],
         }
@@ -628,6 +693,8 @@ class OpenNetArchitecture(CognitiveArchitecture):
             "stm_decay": self.stm_decay,
             "stm_slots": {sid: dict(slot) for sid, slot in sorted(self.stm_slots.items())},
             "stm_values": {sid: float(self.stm_values.get(sid, 0.0)) for sid in self._stm_ids()},
+            "last_pred": dict(self._last_pred),
+            "pred_errors": dict(self._pred_errors),
         }
 
     @classmethod
@@ -698,6 +765,18 @@ class OpenNetArchitecture(CognitiveArchitecture):
                           "stm": int(anchor.get("stm", 0) or 0)}
         else:
             net._set_anchor()
+        pred = data.get("last_pred") or {}
+        net._last_pred = {str(k): float(v) for k, v in pred.items()} if isinstance(pred, dict) else {}
+        errs = data.get("pred_errors") or {}
+        if isinstance(errs, dict) and errs:
+            try:
+                net._pred_errors = {
+                    "energy": float(errs.get("energy", 0.0)),
+                    "food": float(errs.get("food", 0.0)),
+                }
+                net._pred_err_mean = 0.5 * (abs(net._pred_errors["energy"]) + abs(net._pred_errors["food"]))
+            except (TypeError, ValueError):
+                pass
         return net
 
 

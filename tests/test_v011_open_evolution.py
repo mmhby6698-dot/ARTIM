@@ -106,7 +106,8 @@ class OpenModeEngineTests(unittest.TestCase):
             self.assertEqual(organism.parents, [engine.open_root_id])
 
     def test_every_birth_carries_a_mutation(self):
-        engine = make_open(seed=11, open_world_laws={"resource_spawn_rate": 40})
+        engine = make_open(seed=11, rich_world=False, open_brain_cost=0.0, open_reproduce_gate=False,
+                         open_world_laws={"resource_spawn_rate": 40})
         births = 0
         for _ in range(1500):
             engine.step()

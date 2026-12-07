@@ -20,6 +20,9 @@ Rules, and nothing else:
   ``open_seed`` (config) or an explicit seed is given. The seed is recorded in
   the panel, the logs, the CSV and the save file.
 
+v0.15 adds observation-only substrate metrics (prediction error, marks, push/share)
+that never enter selection.
+
 Experiment controls (``open_mutation_enabled = false``,
 ``open_reseed_strategy = "random"``) exist only for comparison runs.
 """
@@ -84,7 +87,7 @@ class OpenEvolutionMixin:
         self.open_brain_cost = max(0.0, float(brain or 0.0))
         if self.open_mode and self.open_brain_cost <= 0 and bool(cfg.get("rich_world", True)):
             # tiny structural cost so large brains are not free (physics, not a score)
-            self.open_brain_cost = max(0.0, float(cfg.get("rich_brain_cost", 0.02) or 0.0))
+            self.open_brain_cost = max(0.0, float(cfg.get("rich_brain_cost", 0.05) or 0.0))
         self.open_reproduce_gate = bool(cfg.get("open_reproduce_gate", True))
         self.open_species_threshold = float(cfg.get("open_species_threshold", 4.0))
         self.open_founder_connections = max(0, self._int_config("open_founder_connections", 2))
@@ -326,6 +329,44 @@ class OpenEvolutionMixin:
             "mean_stm_write": round(sum(writes) / len(writes), 4) if writes else 0.0,
             "max_stm_size": max(sizes) if sizes else 0,
         }
+
+
+    def open_observation_stats(self) -> Dict[str, Any]:
+        """Dashboard-only metrics. NEVER used for rebirth, gates, or selection."""
+        living = [o for o in self.organisms if o.alive]
+        pred_errs = []
+        for organism in living:
+            brain = getattr(organism, "cognition", None)
+            if brain is not None and hasattr(brain, "prediction_stats"):
+                pred_errs.append(float(brain.prediction_stats().get("pred_err_mean", 0.0)))
+        counts = dict(getattr(self.env, "action_counts", None) or {})
+        mem = self.open_memory_stats() if hasattr(self, "open_memory_stats") else {}
+        species = set()
+        for organism in living:
+            species.add(getattr(organism, "species_signature", None) or getattr(getattr(organism, "cognition", None), "species_tag", "?"))
+        # crude signal rate: emits / max(1, tick)
+        emits = int(counts.get("emit", 0) or 0)
+        marks = int(counts.get("mark", 0) or 0)
+        tick = max(1, int(getattr(self, "tick_count", 0) or 0))
+        return {
+            "alive": len(living),
+            "species_alive": len(species),
+            "mean_pred_err": round(sum(pred_errs) / len(pred_errs), 4) if pred_errs else 0.0,
+            "mark_count": marks,
+            "push_count": int(counts.get("push", 0) or 0),
+            "share_count": int(counts.get("share", 0) or 0),
+            "teach_count": int(counts.get("teach", 0) or 0),
+            "pickup_count": int(counts.get("pickup", 0) or 0),
+            "drop_count": int(counts.get("drop", 0) or 0),
+            "emit_count": emits,
+            "signal_rate": round(emits / float(tick), 4),
+            "mark_rate": round(marks / float(tick), 4),
+            "mean_stm_size": mem.get("mean_stm_size", 0.0),
+            "with_stm": mem.get("with_stm", 0),
+            "max_stm_size": mem.get("max_stm_size", 0),
+            "trace_marks": len(getattr(getattr(self.env, "traces", None), "marks", {}) or {}),
+        }
+
 
     def open_species_root(self) -> Optional[str]:
         roots = [tag for tag, node in self.open_species_tree.items() if node.get("parent") is None]
