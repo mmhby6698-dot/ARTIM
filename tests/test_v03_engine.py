@@ -101,6 +101,8 @@ class SpeciesEngineTests(unittest.TestCase):
         self.engine = make_engine(self._temp.name, seed=2)
         self.engine.organisms = []
         self.engine.laws.set_law("multi_parent_chance", 0.0)
+        # The shipped default floor is 10; these tests exercise the floor explicitly.
+        self.engine.species_floor = 0
 
     def tearDown(self):
         self._temp.cleanup()
