@@ -1,0 +1,893 @@
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog, simpledialog
+
+from core.engine import SimulationEngine
+from evaluation.benchmark import evaluate_architecture
+from god_mode.controller import GodController
+from multiverse.manager import MultiverseManager
+from security.sandbox import SecuritySandbox
+
+_ARCH_COLORS = {
+    "graph": "#2f5fd0",
+    "rule_table": "#8e44ad",
+    "state_machine": "#1f8a70",
+    "reflex": "#b8860b",
+    "composite": "#c0392b",
+}
+
+
+class BazoShoGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه 0.8 + لایه 0.7")
+        self.root.geometry("1180x760")
+
+        self.multiverse = MultiverseManager()
+        self.engine = self.multiverse.active_engine
+        self.god = GodController(self.engine)
+        self.world_ids = []
+
+        self.is_running = False
+        try:
+            self.tick_delay = int(self.engine.config.get("tick_interval_ms", 200))
+        except (TypeError, ValueError):
+            self.tick_delay = 200
+        self.selected_org_id = None
+
+        self._setup_ui()
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+
+    # ------------------------------------------------------------------ layout
+    def _setup_ui(self):
+        ctrl_frame = ttk.LabelFrame(self.root, text="کنترل‌های اصلی و خالق (God Mode)")
+        ctrl_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=5)
+
+        ttk.Button(ctrl_frame, text="اجرا (Start)", command=self.start_simulation).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="توقف (Pause)", command=self.pause_simulation).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="قدم‌به‌قدم (Step)", command=self.step_simulation).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="افزودن منبع", command=self.gui_add_resource).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="افزودن موجود", command=self.gui_spawn_organism).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="تنظیم قوانین", command=self.gui_laws_window).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="ذخیره جهان", command=self.gui_save).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Button(ctrl_frame, text="بارگذاری جهان", command=self.gui_load).pack(side=tk.LEFT, padx=5, pady=5)
+
+        body_frame = ttk.Frame(self.root)
+        body_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        canvas_frame = ttk.LabelFrame(body_frame, text="نمایش جهان شبیه‌سازی")
+        canvas_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+
+        self.canvas_width = 660
+        self.canvas_height = 580
+        self.canvas = tk.Canvas(canvas_frame, width=self.canvas_width, height=self.canvas_height, bg="white")
+        self.canvas.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.canvas.bind("<Button-1>", self.on_canvas_click)
+
+        sidebar = ttk.Notebook(body_frame, width=380)
+        sidebar.pack(side=tk.RIGHT, fill=tk.Y, padx=5, pady=5)
+
+        tab_stats = ttk.Frame(sidebar)
+        sidebar.add(tab_stats, text="وضعیت و موجودات")
+
+        self.lbl_stats = ttk.Label(tab_stats, text="وضعیت در حال بارگذاری...", font=("Arial", 10), justify=tk.LEFT)
+        self.lbl_stats.pack(anchor=tk.W, padx=10, pady=10)
+
+        list_frame = ttk.LabelFrame(tab_stats, text="فهرست موجودات فعال")
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        self.org_listbox = tk.Listbox(list_frame, height=15)
+        self.org_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.org_listbox.bind("<<ListboxSelect>>", self.on_org_select)
+
+        org_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.org_listbox.yview)
+        org_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.org_listbox.configure(yscrollcommand=org_scroll.set)
+
+        tab_org = ttk.Frame(sidebar)
+        sidebar.add(tab_org, text="جزئیات شناخت")
+        self.lbl_org_details = ttk.Label(tab_org, text="موجودی را انتخاب کنید.", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_org_details.pack(anchor=tk.W, padx=10, pady=10)
+
+        # v0.2: architecture laboratory
+        tab_arch = ttk.Frame(sidebar)
+        sidebar.add(tab_arch, text="آزمایشگاه معماری")
+
+        ttk.Label(tab_arch, text="نوع معماری شناختی:").pack(anchor=tk.W, padx=10, pady=(10, 2))
+        self.arch_types = self.god.architecture_types()
+        self.arch_combo = ttk.Combobox(tab_arch, state="readonly", values=self.arch_types)
+        if self.arch_types:
+            self.arch_combo.set("graph" if "graph" in self.arch_types else self.arch_types[0])
+        self.arch_combo.pack(fill=tk.X, padx=10)
+
+        ttk.Button(tab_arch, text="افزودن موجود با این معماری", command=self.gui_spawn_with_arch).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="جایگزینی معماری موجود انتخاب‌شده", command=self.gui_replace_architecture).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="ذخیره معماری موجود انتخاب‌شده", command=self.gui_save_architecture).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="بارگذاری معماری از کتابخانه", command=self.gui_load_architecture).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="بازگردانی نسخه قبلی معماری", command=self.gui_revert_architecture).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="مقایسه معماری‌ها (آزمایشگاه)", command=self.gui_compare_architectures).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="فهرست معماری‌های ذخیره‌شده", command=self.gui_list_architectures).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="سنجش شناختی (۰.۸)", command=self.gui_evaluate_architecture).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="تغییر سازوکار پایه با آزمایش (۰.۷)", command=self.gui_metacognitive_replacement).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="جهش ساختاری با آزمایش (۰.۷)", command=self.gui_metacognitive_variant).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="تاریخچه فراشناخت", command=self.gui_metacognition_history).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="بازگشت کامل آخرین تغییر", command=self.gui_metacognition_rollback).pack(fill=tk.X, padx=10, pady=4)
+        ttk.Button(tab_arch, text="آزمون ایزوله امنیت", command=self.gui_security_probe).pack(fill=tk.X, padx=10, pady=4)
+
+        self.lbl_arch_hint = ttk.Label(
+            tab_arch,
+            text="هر موجود می‌تواند معماری مستقل داشته باشد؛ نمونه‌ها: graph، rule_table، state_machine، reflex.",
+            font=("Arial", 8),
+            justify=tk.LEFT,
+            wraplength=350,
+        )
+        self.lbl_arch_hint.pack(anchor=tk.W, padx=10, pady=10)
+
+        # v0.3: species and genealogy
+        tab_species = ttk.Frame(sidebar)
+        sidebar.add(tab_species, text="گونه‌ها و شجره")
+
+        self.lbl_diversity = ttk.Label(tab_species, text="تنوع گونه‌ها: —", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_diversity.pack(anchor=tk.W, padx=10, pady=(10, 4))
+
+        self.species_listbox = tk.Listbox(tab_species, height=11)
+        self.species_listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.species_signatures = []
+
+        ttk.Button(tab_species, text="به‌روزرسانی فهرست گونه‌ها", command=self.gui_refresh_species).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_species, text="بازیابی گونه انتخاب‌شده", command=self.gui_restore_species).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_species, text="نمایش شجره موجود انتخاب‌شده", command=self.gui_show_genealogy).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_species, text="نمایش تغییرات هر نسل", command=self.gui_generation_changes).pack(fill=tk.X, padx=10, pady=3)
+
+        # v0.8: independent parallel worlds
+        tab_worlds = ttk.Frame(sidebar)
+        sidebar.add(tab_worlds, text="جهان‌های موازی")
+
+        ttk.Label(tab_worlds, text="جهان‌ها (هر جهان مستقل است):").pack(anchor=tk.W, padx=10, pady=(10, 2))
+        self.world_listbox = tk.Listbox(tab_worlds, height=10)
+        self.world_listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.world_listbox.bind("<<ListboxSelect>>", self.on_world_select)
+
+        self.lbl_world_hint = ttk.Label(
+            tab_worlds,
+            text="هر جهان قوانین، زمان و تاریخچه مستقل دارد؛ انتقال فقط پس از بررسی سازگاری انجام می‌شود.",
+            font=("Arial", 8),
+            justify=tk.LEFT,
+            wraplength=350,
+        )
+        self.lbl_world_hint.pack(anchor=tk.W, padx=10, pady=4)
+
+        ttk.Button(tab_worlds, text="فعال‌سازی جهان انتخاب‌شده", command=self.gui_activate_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="ایجاد جهان تازه", command=self.gui_create_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="یک گام برای جهان انتخاب‌شده", command=self.gui_step_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="توقف/ادامه جهان انتخاب‌شده", command=self.gui_toggle_world_pause).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="تنظیم سرعت زمانی", command=self.gui_set_world_speed).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="شاخه‌سازی از جهان انتخاب‌شده", command=self.gui_branch_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="ذخیره جهان انتخاب‌شده", command=self.gui_save_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="بارگذاری جهان از فایل", command=self.gui_load_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="مقایسه انتخاب‌شده با جهان فعال", command=self.gui_compare_worlds).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="انتقال موجود انتخاب‌شده به جهان انتخاب‌شده", command=self.gui_transfer_world).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_worlds, text="یک گام برای همه جهان‌ها", command=self.gui_step_all_worlds).pack(fill=tk.X, padx=10, pady=2)
+
+    # ------------------------------------------------------------------ loop
+    def start_simulation(self):
+        if not self.is_running:
+            self.is_running = True
+            self.loop_simulation()
+
+    def pause_simulation(self):
+        self.is_running = False
+
+    def step_simulation(self):
+        self.multiverse.step_world(self.multiverse.active_id, 1)
+        self.update_canvas()
+        self.update_stats()
+
+    def loop_simulation(self):
+        if self.is_running:
+            self.multiverse.advance_world(self.multiverse.active_id)
+            self.update_canvas()
+            self.update_stats()
+            self.root.after(self.tick_delay, self.loop_simulation)
+
+    # ----------------------------------------------------------------- render
+    def _arch_color(self, organism):
+        return _ARCH_COLORS.get(organism.arch_type, "#555555")
+
+    def update_canvas(self):
+        self.canvas.delete("all")
+        w_scale = self.canvas_width / self.engine.env.width
+        h_scale = self.canvas_height / self.engine.env.height
+
+        for pos, amount in self.engine.env.resources.items():
+            x1 = pos[0] * w_scale
+            y1 = pos[1] * h_scale
+            self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill="green", outline="")
+
+        for organism in self.engine.organisms:
+            if not organism.alive:
+                continue
+            x1 = organism.x * w_scale
+            y1 = organism.y * h_scale
+            outline = "black" if organism.energy > 50 else "red"
+            self.canvas.create_rectangle(
+                x1,
+                y1,
+                x1 + w_scale * 0.9,
+                y1 + h_scale * 0.9,
+                fill=self._arch_color(organism),
+                outline=outline,
+            )
+
+    def update_stats(self):
+        alive_count = sum(1 for organism in self.engine.organisms if organism.alive)
+        dead_count = len(self.engine.dead_organisms)
+        resource_total = sum(self.engine.env.resources.values())
+        populations = self.engine.population_by_arch()
+        population_text = "، ".join("%s=%d" % (name, count) for name, count in sorted(populations.items())) or "—"
+
+        text = (
+            "شماره تیک (Tick): %d\n"
+            "موجودات زنده: %d\n"
+            "موجودات مرده (آرشیو): %d\n"
+            "مجموع منابع جهان: %s\n"
+            "جمعیت به تفکیک معماری: %s\n"
+            "گونه‌های زنده: %d | شاخص تنوع: %s\n"
+            "خطاهای ثبت‌شده: %d\n"
+            "زمان آخرین تیک: %.2f ms\n"
+            "نسخه: 0.3 (تکامل و ترکیب معماری‌ها)"
+        ) % (
+            self.engine.tick_count,
+            alive_count,
+            dead_count,
+            resource_total,
+            population_text,
+            len(self.engine.species.alive()),
+            self.engine.diversity_index(),
+            len(self.engine.error_log),
+            self.engine.last_step_seconds * 1000.0,
+        )
+        self.lbl_stats.config(text=text)
+
+        self.org_listbox.delete(0, tk.END)
+        alive = [organism for organism in self.engine.organisms if organism.alive]
+        for organism in alive:
+            self.org_listbox.insert(
+                tk.END,
+                "ID: %s | %s | Gen: %s | En: %s | Age: %s"
+                % (organism.id, organism.arch_type, organism.generation, organism.energy, organism.age),
+            )
+        if self.selected_org_id is not None and all(organism.id != self.selected_org_id for organism in alive):
+            self.selected_org_id = None
+
+    # -------------------------------------------------------------- selection
+    def on_canvas_click(self, event):
+        w_scale = self.canvas_width / self.engine.env.width
+        h_scale = self.canvas_height / self.engine.env.height
+        world_x = int(event.x / w_scale)
+        world_y = int(event.y / h_scale)
+        arch_type = self.arch_combo.get() or None
+        self.god.spawn_organism(world_x, world_y, arch_type=arch_type)
+        self.update_canvas()
+        self.update_stats()
+
+    def _selected_org(self):
+        if self.selected_org_id is None:
+            return None
+        organism = self.engine.get_organism(self.selected_org_id)
+        if organism is None or not organism.alive:
+            return None
+        return organism
+
+    def on_org_select(self, event):
+        selection = self.org_listbox.curselection()
+        if not selection:
+            return
+        alive = [organism for organism in self.engine.organisms if organism.alive]
+        index = selection[0]
+        if index >= len(alive):
+            return
+        organism = alive[index]
+        self.selected_org_id = organism.id
+        summary = organism.architecture_summary()
+
+        lines = [
+            "شناسه: %s" % organism.id,
+            "نسل: %s | سن: %s" % (organism.generation, organism.age),
+            "انرژی: %s | موقعیت: (%s, %s)" % (organism.energy, organism.x, organism.y),
+            "والد: %s" % organism.parent_id,
+            "نوع معماری: %s" % summary.get("arch_type"),
+            "اجزا: %s | اتصال‌ها: %s | نسخه معماری: %s"
+            % (summary.get("components"), summary.get("connections"), summary.get("arch_version")),
+            "حجم سریال‌شده: %s بایت" % summary.get("serialized_bytes"),
+            "تاریخچه معماری: %s" % summary.get("history_versions"),
+        ]
+        for key, label in (
+            ("memory_structure", "ساختار حافظه"),
+            ("decision", "روش تصمیم"),
+            ("learning", "روش یادگیری"),
+            ("combine", "ترکیب قوانین"),
+            ("states", "تعداد حالت‌ها"),
+            ("current_state", "حالت فعلی"),
+        ):
+            if key in summary:
+                lines.append("%s: %s" % (label, summary[key]))
+        lines.append("تاریخچه تصمیمات اخیر: %s" % (organism.history[-3:] if organism.history else "ندارد"))
+        self.lbl_org_details.config(text="\n".join(lines))
+
+    # ------------------------------------------------------------ god actions
+    def gui_add_resource(self):
+        self.engine.env.spawn_resources(count=5)
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_spawn_organism(self):
+        import random
+
+        world_x = random.randint(0, self.engine.env.width - 1)
+        world_y = random.randint(0, self.engine.env.height - 1)
+        arch_type = self.arch_combo.get() or None
+        self.god.spawn_organism(world_x, world_y, arch_type=arch_type)
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_spawn_with_arch(self):
+        arch_type = self.arch_combo.get()
+        if not arch_type:
+            messagebox.showwarning("توجه", "ابتدا یک نوع معماری انتخاب کنید.")
+            return
+        import random
+
+        world_x = random.randint(0, self.engine.env.width - 1)
+        world_y = random.randint(0, self.engine.env.height - 1)
+        self.god.spawn_organism(world_x, world_y, arch_type=arch_type)
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_replace_architecture(self):
+        organism = self._selected_org()
+        arch_type = self.arch_combo.get()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+            return
+        if not arch_type:
+            return
+        try:
+            self.god.replace_architecture(organism.id, arch_type, reason="god_replace:%s" % arch_type)
+            messagebox.showinfo("انجام شد", "معماری موجود به %s تغییر کرد." % arch_type)
+            self.update_canvas()
+            self.update_stats()
+        except Exception as exc:  # noqa: BLE001 - report to the creator
+            messagebox.showerror("خطا", str(exc))
+
+    def gui_save_architecture(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+            return
+        name = simpledialog.askstring("ذخیره معماری", "نام معماری:")
+        if not name:
+            return
+        try:
+            path = self.god.save_architecture(organism.id, name)
+            messagebox.showinfo("ذخیره شد", "معماری در %s ذخیره شد." % path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+
+    def gui_load_architecture(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+            return
+        entries = self.god.library_entries()
+        if not entries:
+            messagebox.showinfo("کتابخانه خالی", "هنوز معماری‌ای ذخیره نشده است.")
+            return
+        name = simpledialog.askstring("بارگذاری معماری", "نام معماری:\n%s" % ", ".join(entry["name"] for entry in entries))
+        if not name:
+            return
+        try:
+            self.god.load_architecture(organism.id, name)
+            messagebox.showinfo("انجام شد", "معماری %s روی موجود اعمال شد." % name)
+            self.update_stats()
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+
+    def gui_revert_architecture(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+            return
+        versions = [entry["version"] for entry in organism.arch_history.versions()]
+        if len(versions) < 2:
+            messagebox.showinfo("تاریخچه", "نسخه قبلی برای بازگردانی وجود ندارد.")
+            return
+        version = simpledialog.askinteger(
+            "بازگردانی معماری", "شماره نسخه (%s):" % ", ".join(str(v) for v in versions), initialvalue=versions[-2]
+        )
+        if version is None:
+            return
+        try:
+            self.god.revert_architecture(organism.id, version)
+            messagebox.showinfo("انجام شد", "معماری به نسخه %s بازگشت." % version)
+            self.update_stats()
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+
+    def gui_refresh_species(self):
+        self.species_signatures = []
+        self.species_listbox.delete(0, tk.END)
+        for record in self.god.species_list():
+            self.species_signatures.append(record.get("signature"))
+            state = "منقرض" if record.get("extinct") else "زنده"
+            self.species_listbox.insert(
+                tk.END,
+                "%s | %s | جمعیت: %s | %s"
+                % (record.get("label"), record.get("arch_type"), record.get("population", 0), state),
+            )
+        self.lbl_diversity.config(
+            text="شاخص تنوع (شانون): %s | گونه‌های زنده: %d\nگانه‌های ثبت‌شده در آرشیو: %d"
+            % (
+                self.god.diversity_index(),
+                len(self.engine.species.alive()),
+                len(self.engine.species.species),
+            )
+        )
+
+    def gui_restore_species(self):
+        selection = self.species_listbox.curselection()
+        if not selection or selection[0] >= len(self.species_signatures):
+            messagebox.showwarning("توجه", "ابتدا یک گونه را از فهرست انتخاب کنید.")
+            return
+        signature = self.species_signatures[selection[0]]
+        if not messagebox.askyesno("بازیابی گونه", "گونه %s در جهان بازگردانده شود؟" % signature):
+            return
+        try:
+            organism = self.god.restore_species(signature)
+            self.update_canvas()
+            self.update_stats()
+            self.gui_refresh_species()
+            messagebox.showinfo("انجام شد", "گونه در موجود %s بازیابی شد." % organism.id)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+
+    def gui_show_genealogy(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+            return
+        summary = self.god.genealogy_summary(organism.id)
+        if not summary:
+            messagebox.showinfo("شجره", "برای این موجود شجره‌ای ثبت نشده است.")
+            return
+        node = summary["node"]
+        text = (
+            "شناسه: %s\nنسل: %s | روش تولد: %s\nوالدین: %s\nگونه: %s\n"
+            "اجداد: %d | نوادگان: %d\nمنشأ معماری: %s"
+            % (
+                node.get("id"),
+                node.get("generation"),
+                node.get("method"),
+                ", ".join(node.get("parents") or []) or "—",
+                node.get("species"),
+                len(summary["ancestors"]),
+                len(summary["descendants"]),
+                node.get("origin"),
+            )
+        )
+        messagebox.showinfo("شجره‌نامه", text)
+
+    def gui_generation_changes(self):
+        generations = self.god.genealogy_by_generation()
+        if not generations:
+            messagebox.showinfo("نسل‌ها", "هنوز تغییری ثبت نشده است.")
+            return
+        lines = []
+        for generation in sorted(generations, reverse=True)[:6]:
+            nodes = generations[generation]
+            methods = {}
+            for node in nodes:
+                methods[node.get("method")] = methods.get(node.get("method"), 0) + 1
+            lines.append("نسل %s: %d تولد | %s" % (generation, len(nodes), methods))
+        messagebox.showinfo("تغییرات هر نسل", "\n".join(lines))
+
+    def gui_compare_architectures(self):
+        try:
+            results = self.god.compare_architectures(ticks=100, seeds=(0, 1))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+            return
+        lines = ["نتیجه مقایسه (۱۰۰ تیک، دو بذر تصادفی):"]
+        for result in results:
+            lines.append(
+                "%s | انرژی Δ=%s | بقا=%s | منابع=%s | اجزا=%s | بایت=%s"
+                % (
+                    result["arch_type"],
+                    result["avg_energy_delta"],
+                    result["avg_survival_ticks"],
+                    result["avg_consumed_resources"],
+                    result["avg_components"],
+                    result["avg_serialized_bytes"],
+                )
+            )
+        messagebox.showinfo("آزمایشگاه معماری", "\n".join(lines))
+
+    def gui_list_architectures(self):
+        entries = self.god.library_entries()
+        if not entries:
+            messagebox.showinfo("کتابخانه", "هنوز معماری‌ای ذخیره نشده است.")
+            return
+        lines = ["%s — %s" % (entry["name"], entry["arch_type"]) for entry in entries]
+        messagebox.showinfo("کتابخانه معماری", "\n".join(lines))
+
+    def gui_laws_window(self):
+        laws_win = tk.Toplevel(self.root)
+        laws_win.title("تنظیم قوانین جهان")
+        laws_win.geometry("340x430")
+
+        fields = [
+            ("نرخ بازتولید منابع:", "resource_spawn_rate", int),
+            ("نرخ جهش (Mutation):", "mutation_rate", float),
+            ("آستانه انرژی تولیدمثل:", "reproduction_energy_threshold", float),
+            ("شانس تکثیر چندوالدی:", "multi_parent_chance", float),
+        ]
+        entries = {}
+        for label, key, _kind in fields:
+            ttk.Label(laws_win, text=label).pack(anchor=tk.W, padx=10, pady=3)
+            entry = ttk.Entry(laws_win)
+            entry.insert(0, str(self.engine.laws.get_law(key)))
+            entry.pack(padx=10, pady=3)
+            entries[key] = entry
+
+        ttk.Label(laws_win, text="حداقل گونه‌های زنده (حفظ تنوع):").pack(anchor=tk.W, padx=10, pady=3)
+        e_species_floor = ttk.Entry(laws_win)
+        e_species_floor.insert(0, str(self.engine.species_floor))
+        e_species_floor.pack(padx=10, pady=3)
+
+        def save_laws():
+            try:
+                for _label, key, kind in fields:
+                    self.engine.laws.set_law(key, kind(entries[key].get()))
+                self.god.set_species_floor(int(e_species_floor.get()))
+                laws_win.destroy()
+                messagebox.showinfo("موفقیت", "قوانین جهان به‌روزرسانی شد.")
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("خطا", "مقادیر نامعتبر: %s" % exc)
+
+        ttk.Button(laws_win, text="ذخیره قوانین", command=save_laws).pack(padx=10, pady=15)
+
+    # ------------------------------------------------------------ multiverse
+    def _selected_world_id(self):
+        selection = self.world_listbox.curselection() if hasattr(self, "world_listbox") else ()
+        if not selection or selection[0] >= len(self.world_ids):
+            return None
+        return self.world_ids[selection[0]]
+
+    def gui_refresh_worlds(self):
+        if not hasattr(self, "world_listbox"):
+            return
+        self.world_listbox.delete(0, tk.END)
+        self.world_ids = []
+        for record in self.multiverse.list_worlds():
+            self.world_ids.append(record["id"])
+            marker = "●" if record.get("active") else "○"
+            state = "متوقف" if record.get("paused") else "روشن"
+            metrics = record.get("metrics") or {}
+            self.world_listbox.insert(
+                tk.END,
+                "%s %s | تیک %s | جمعیت %s | گونه %s | سرعت %s | %s"
+                % (
+                    marker,
+                    record.get("name"),
+                    record.get("tick"),
+                    metrics.get("population"),
+                    metrics.get("species"),
+                    record.get("speed"),
+                    state,
+                ),
+            )
+
+    def on_world_select(self, _event=None):
+        world_id = self._selected_world_id()
+        if world_id:
+            self.lbl_world_hint.config(text="جهان انتخاب‌شده: %s" % self.multiverse.get(world_id).name)
+
+    def gui_activate_world(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        world = self.multiverse.activate(world_id)
+        self.engine = world.engine
+        self.god.engine = self.engine
+        self.selected_org_id = None
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+        if hasattr(self, "lbl_world_hint"):
+            self.lbl_world_hint.config(text="جهان فعال: %s" % world.name)
+
+    def gui_create_world(self):
+        name = simpledialog.askstring("جهان تازه", "نام جهان:")
+        if not name:
+            return
+        world = self.multiverse.create_world(name=name)
+        self.gui_refresh_worlds()
+        messagebox.showinfo("ایجاد شد", "جهان %s با شناسه %s ساخته شد." % (world.name, world.id))
+
+    def gui_step_world(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        stepped = self.multiverse.step_world(world_id, 1)
+        if stepped and world_id == self.multiverse.active_id:
+            self.update_canvas()
+            self.update_stats()
+        self.gui_refresh_worlds()
+
+    def gui_toggle_world_pause(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        world = self.multiverse.toggle_pause(world_id)
+        self.gui_refresh_worlds()
+        messagebox.showinfo("وضعیت جهان", "%s اکنون %s است." % (world.name, "متوقف" if world.paused else "روشن"))
+
+    def gui_set_world_speed(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        world = self.multiverse.get(world_id)
+        speed = simpledialog.askfloat("سرعت زمانی", "تیک در هر چرخه (۰ تا ۱۰):", initialvalue=world.speed)
+        if speed is None:
+            return
+        self.multiverse.set_speed(world_id, speed)
+        self.gui_refresh_worlds()
+
+    def gui_branch_world(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        source = self.multiverse.get(world_id)
+        if not messagebox.askyesno("شاخه‌سازی", "از جهان %s در تیک %s شاخه ساخته شود؟" % (source.name, source.engine.tick_count)):
+            return
+        branch = self.multiverse.branch_world(world_id)
+        self.gui_refresh_worlds()
+        messagebox.showinfo("شاخه ساخته شد", "جهان %s از تیک %s جدا شد." % (branch.name, branch.branch_tick))
+
+    def gui_save_world(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        path = self.multiverse.save_world(world_id)
+        if path:
+            messagebox.showinfo("ذخیره شد", "جهان در %s ذخیره شد." % path)
+        else:
+            messagebox.showerror("خطا", "ذخیره جهان ناموفق بود.")
+
+    def gui_load_world(self):
+        filepath = filedialog.askopenfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
+        if not filepath:
+            return
+        world = self.multiverse.load_world_file(filepath)
+        if world is None:
+            messagebox.showerror("خطا", "فایل جهان معتبر نیست.")
+            return
+        self.gui_refresh_worlds()
+        messagebox.showinfo("بازیابی شد", "جهان %s در تیک %s بازگردانی شد." % (world.name, world.engine.tick_count))
+
+    def gui_compare_worlds(self):
+        world_id = self._selected_world_id()
+        if not world_id:
+            messagebox.showwarning("توجه", "ابتدا یک جهان را انتخاب کنید.")
+            return
+        if world_id == self.multiverse.active_id:
+            messagebox.showinfo("مقایسه", "جهان انتخاب‌شده همان جهان فعال است.")
+            return
+        report = self.multiverse.compare_worlds(self.multiverse.active_id, world_id)
+        first, second = report["a"], report["b"]
+        lines = [
+            "%s ← → %s" % (first["name"], second["name"]),
+            "جمعیت: %s → %s" % (first["metrics"]["population"], second["metrics"]["population"]),
+            "گونه: %s → %s" % (first["metrics"]["species"], second["metrics"]["species"]),
+            "تنوع: %s → %s" % (first["metrics"]["diversity"], second["metrics"]["diversity"]),
+            "تیک: %s → %s" % (first["metrics"]["tick"], second["metrics"]["tick"]),
+            "میانگین نسل: %s → %s" % (first["metrics"]["mean_generation"], second["metrics"]["mean_generation"]),
+            "خطاها: %s → %s" % (first["metrics"]["errors"], second["metrics"]["errors"]),
+        ]
+        messagebox.showinfo("مقایسه جهان‌ها", "\n".join(lines))
+
+    def gui_transfer_world(self):
+        target_id = self._selected_world_id()
+        organism = self._selected_org()
+        if not target_id or organism is None:
+            messagebox.showwarning("توجه", "یک موجود و یک جهان مقصد را انتخاب کنید.")
+            return
+        if target_id == self.multiverse.active_id:
+            messagebox.showinfo("انتقال", "موجود از جهان فعال به همان جهان منتقل نمی‌شود.")
+            return
+        report = self.multiverse.check_transfer(organism, target_id)
+        if not report["accepted"]:
+            messagebox.showwarning("انتقال رد شد", "\n".join(report["reasons"]))
+            return
+        if not messagebox.askyesno("انتقال", "موجود %s به جهان مقصد منتقل شود؟" % organism.id):
+            return
+        report = self.multiverse.transfer_organism(self.multiverse.active_id, target_id, organism.id)
+        self.selected_org_id = None
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+        if report.get("accepted"):
+            messagebox.showinfo("انتقال انجام شد", "موجود %s در جهان مقصد ثبت شد." % report.get("organism_id"))
+        else:
+            messagebox.showwarning("انتقال رد شد", "\n".join(report.get("reasons") or []))
+
+    def gui_step_all_worlds(self):
+        stepped = self.multiverse.scheduler_tick()
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+        messagebox.showinfo("اجرای همه", "گام‌های اجراشده: %s" % stepped)
+
+    def gui_evaluate_architecture(self):
+        arch_type = self.arch_combo.get()
+        if not arch_type:
+            return
+        try:
+            report = evaluate_architecture(arch_type, seeds=(0, 1))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("خطا", str(exc))
+            return
+        lines = [
+            "معماری %s | موفقیت کل: %s | CPU: %s ms | حافظه: %s B | تعمیم: %s"
+            % (
+                arch_type,
+                report["overall_success_rate"],
+                report["avg_cpu_ms"],
+                report["avg_memory_bytes"],
+                report["generalization"],
+            )
+        ]
+        for task, data in report["tasks"].items():
+            lines.append("%s: موفقیت %s | خورده %s | CPU %s ms" % (task, data["success_rate"], data["avg_eaten"], data["avg_cpu_ms"]))
+        messagebox.showinfo("سنجش شناختی ۰.۸", "\n".join(lines))
+
+    # -------------------------------------------------------- metacognition
+    def _selected_org_or_warn(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست انتخاب کنید.")
+        return organism
+
+    def _format_meta_result(self, result):
+        if result.get("error") and "baseline" not in result:
+            return "رد شد: %s" % result.get("error")
+        baseline = result.get("baseline") or {}
+        trial = result.get("experiment") or {}
+        return (
+            "%s → %s\nامتیاز پایه: %s | امتیاز آزمایش: %s | آستانه: %s\nپذیرش: %s | بازگشت: %s\n%s"
+            % (
+                result.get("before_type"),
+                result.get("after_type") or result.get("candidate_type"),
+                baseline.get("score"),
+                trial.get("score"),
+                result.get("threshold"),
+                "بله" if result.get("accepted") else "خیر",
+                "بله" if result.get("rolled_back") else "خیر",
+                result.get("explanation") or result.get("error") or "",
+            )
+        )
+
+    def gui_metacognitive_replacement(self):
+        organism = self._selected_org_or_warn()
+        if organism is None:
+            return
+        arch_type = self.arch_combo.get()
+        if not arch_type:
+            return
+        if not messagebox.askyesno(
+            "فراشناخت",
+            "تغییر سازوکار پایه موجود %s به %s در یک جهان کلون‌شده آزمایش شود؟" % (organism.id, arch_type),
+        ):
+            return
+        result = self.god.propose_base_change(organism.id, arch_type)
+        messagebox.showinfo("نتیجه آزمایش فراشناختی", self._format_meta_result(result))
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_metacognitive_variant(self):
+        organism = self._selected_org_or_warn()
+        if organism is None:
+            return
+        result = self.god.propose_structural_change(organism.id)
+        messagebox.showinfo("نتیجه جهش ساختاری", self._format_meta_result(result))
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_metacognition_history(self):
+        entries = self.god.metacognition_history(20)
+        if not entries:
+            messagebox.showinfo("فراشناخت", "هنوز پیشنهادی ثبت نشده است.")
+            return
+        lines = []
+        for entry in entries:
+            lines.append(
+                "%s | %s → %s | پذیرش: %s | بازگشت: %s"
+                % (
+                    entry.get("organism_id"),
+                    entry.get("before_type"),
+                    entry.get("after_type") or entry.get("candidate_type"),
+                    "بله" if entry.get("accepted") else "خیر",
+                    "بله" if entry.get("rolled_back") else "خیر",
+                )
+            )
+        messagebox.showinfo("تاریخچه فراشناخت", "\n".join(lines))
+
+    def gui_metacognition_rollback(self):
+        organism = self._selected_org_or_warn()
+        if organism is None:
+            return
+        if not messagebox.askyesno("بازگشت کامل", "آخرین تغییر پذیرفته‌شده فراشناختی موجود %s برگردانده شود؟" % organism.id):
+            return
+        result = self.god.rollback_metacognition(organism.id)
+        messagebox.showinfo(
+            "بازگشت",
+            "بازگشت انجام شد: %s\n%s → %s"
+            % (
+                "بله" if result.get("rolled_back") else "خیر",
+                result.get("before_type"),
+                result.get("after_type") or "—",
+            ),
+        )
+        self.update_stats()
+
+    def gui_add_object(self):
+        kind = simpledialog.askstring("افزودن شیء", "نوع شیء (wall/switch/gate):")
+        if not kind:
+            return
+        x = simpledialog.askinteger("افزودن شیء", "X:", initialvalue=0)
+        y = simpledialog.askinteger("افزودن شیء", "Y:", initialvalue=0)
+        if x is None or y is None:
+            return
+        try:
+            self.god.add_object(int(x), int(y), kind)
+        except ValueError as exc:
+            messagebox.showerror("شیء", str(exc))
+
+    def gui_security_probe(self):
+        sandbox = SecuritySandbox(timeout=float(self.engine.config.get("security_timeout", 2.0)))
+        lines = []
+        for kind in ("open", "socket", "subprocess"):
+            result = sandbox.probe(kind)
+            lines.append(
+                "%s: %s | زمان %.0fms"
+                % (kind, "مسدود" if result.blocked else "اجرا شد", result.duration_ms)
+            )
+        messagebox.showinfo("ایزوله‌سازی ۰.۷", "\n".join(lines))
+
+    def gui_save(self):
+        filepath = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
+        if filepath:
+            if self.engine.save_snapshot(filepath):
+                messagebox.showinfo("موفقیت", "جهان با موفقیت ذخیره شد.")
+            else:
+                messagebox.showerror("خطا", "خطا در ذخیره جهان.")
+
+    def gui_load(self):
+        filepath = filedialog.askopenfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
+        if filepath:
+            if self.engine.load_snapshot(filepath):
+                self.selected_org_id = None
+                self.update_canvas()
+                self.update_stats()
+                messagebox.showinfo("موفقیت", "جهان با موفقیت بازیابی شد.")
+            else:
+                messagebox.showerror("خطا", "خطا در بارگذاری جهان.")

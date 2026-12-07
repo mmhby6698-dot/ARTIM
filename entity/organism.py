@@ -1,0 +1,333 @@
+"""Digital organism.
+
+The organism owns its sensory/motor body and metabolic bookkeeping; cognition
+is a black box behind :class:`cognition.contract.CognitiveArchitecture`. The
+body never inspects the architecture's internals, so an organism with nodes,
+rules, states or nothing at all is equally legal.
+"""
+
+import uuid
+
+from cognition.contract import Action, Limits
+from cognition.memory import MemorySystem
+from cognition.registry import architecture_from_dict, create_default
+from cognition.species import species_signature as compute_species_signature
+from cognition.versioning import ArchitectureHistory
+from core.sandbox import Sandbox
+from world.physics import Physics
+
+
+class Organism:
+    HISTORY_LIMIT = 100
+    SENSOR_NAMES = (
+        "nearest_resource_dist",
+        "energy",
+        "energy_ratio",
+        "age",
+        "generation",
+        "x",
+        "y",
+        "nearest_dx",
+        "nearest_dy",
+        "nearby_resources",
+        "nearby_amount",
+        "resource_here",
+        "mem_predicted_delta",
+        "mem_confidence",
+        "mem_visits_here",
+        "mem_last_ate",
+        "time_phase",
+        "object_here",
+        "object_switch",
+    )
+
+    def __init__(
+        self,
+        x=0,
+        y=0,
+        energy=100,
+        generation=1,
+        parent_id=None,
+        architecture=None,
+        limits=None,
+        metabolic_cost=2,
+        energy_per_resource=3,
+        architecture_history_limit=8,
+        parents=None,
+        arch_origin=None,
+        tick=0,
+        memory=None,
+        memory_working=8,
+        memory_episodes=64,
+        memory_archive=32,
+    ):
+        self.id = str(uuid.uuid4())[:8]
+        self.x = int(x)
+        self.y = int(y)
+        self.energy = energy
+        self.age = 0
+        self.generation = generation
+        self.parents = [
+            str(item)
+            for item in (parents if parents is not None else ([parent_id] if parent_id else []))
+            if item
+        ]
+        self.parent_id = parent_id if parent_id is not None else (self.parents[0] if self.parents else None)
+        self.arch_origin = dict(
+            arch_origin
+            or {"origin": "created", "parents": list(self.parents), "tick": int(tick)}
+        )
+        self.alive = True
+
+        self.limits = limits or Limits()
+        if architecture is None:
+            architecture = create_default(limits=self.limits)
+        architecture.bind_limits(self.limits)
+        self.cognition = architecture
+
+        self.start_energy = max(1.0, float(energy))
+        self.metabolic_cost = int(metabolic_cost)
+        self.energy_per_resource = int(energy_per_resource)
+
+        self.memory_store = {}
+        self.memory = memory or MemorySystem(
+            working_capacity=memory_working,
+            episodic_capacity=memory_episodes,
+            archive_capacity=memory_archive,
+        )
+        self.history = []
+        self.mutation_log = []
+        self.last_action = None
+        self.last_learning_error = None
+        self.arch_history = ArchitectureHistory(limit=architecture_history_limit)
+        self.arch_history.record(self.cognition, reason="birth", generation=self.generation)
+
+    # ------------------------------------------------------------------ body
+    @property
+    def arch_type(self):
+        return getattr(self.cognition, "arch_type", "unknown")
+
+    @property
+    def species_signature(self):
+        return compute_species_signature(self.cognition)
+
+    def _sense(self, environment):
+        """Numeric observation handed to whatever architecture is installed."""
+        radius = 5
+        nearby = environment.get_nearby_resources((self.x, self.y), radius=radius)
+        nearest_pos = None
+        nearest_dist = 999.0
+        for position in nearby:
+            distance = Physics.distance((self.x, self.y), position)
+            if distance < nearest_dist:
+                nearest_dist = distance
+                nearest_pos = position
+
+        dx = dy = 0.0
+        if nearest_pos is not None and nearest_dist > 0:
+            dx = (nearest_pos[0] - self.x) / max(1.0, abs(nearest_pos[0] - self.x))
+            dy = (nearest_pos[1] - self.y) / max(1.0, abs(nearest_pos[1] - self.y))
+
+        here = (self.x, self.y)
+        return {
+            "nearest_resource_dist": float(nearest_dist),
+            "energy": float(self.energy),
+            "energy_ratio": float(self.energy) / self.start_energy,
+            "age": float(self.age),
+            "generation": float(self.generation),
+            "x": float(self.x),
+            "y": float(self.y),
+            "nearest_dx": float(dx),
+            "nearest_dy": float(dy),
+            "nearby_resources": float(len(nearby)),
+            "nearby_amount": float(sum(nearby.values())),
+            "resource_here": 1.0 if here in environment.resources else 0.0,
+            "time_phase": float(self.age % 2),
+            "object_here": 1.0 if environment.object_at(here) else 0.0,
+            "object_switch": 1.0 if environment.object_at(here) == "switch" else 0.0,
+        }
+
+    def perceive_and_act(self, environment):
+        """One full perception -> decision -> action -> learning cycle."""
+        if not self.alive:
+            return "dead"
+
+        sensors = self._sense(environment)
+        prediction = self.memory.predict(sensors)
+        sensors.update(
+            {
+                "mem_predicted_delta": prediction.get("expected_energy_delta", 0.0),
+                "mem_confidence": prediction.get("confidence", 0.0),
+                "mem_visits_here": float(self.memory.visit_count(self.x, self.y)),
+                "mem_last_ate": 1.0 if self.memory.last_result == "ate" else 0.0,
+            }
+        )
+        self.memory.record_visit(self.x, self.y)
+
+        self.cognition.observe(sensors)
+        action = self.cognition.decide()
+        self.last_action = action
+
+        energy_before = self.energy
+        result = self.apply_action(action, environment)
+        energy_delta = self.energy - energy_before
+        prediction_error = energy_delta - float(prediction.get("expected_energy_delta", 0.0))
+        self.memory.remember(
+            sensors,
+            action,
+            result,
+            energy_delta,
+            prediction_error=prediction_error,
+            tick=self.age,
+        )
+
+        experience = {
+            "sensors": sensors,
+            "move": action.move,
+            "rest": action.rest,
+            "result": result,
+            "energy_delta": energy_delta,
+            "prediction_error": prediction_error,
+            "memory": self.memory.stats(),
+            "age": self.age,
+            "alive": self.alive,
+        }
+        _learned, error = Sandbox.execute_safely(self.cognition.learn, experience)
+        if error:
+            self.last_learning_error = Sandbox.summarise_error(error)
+
+        self.history.append((self.age, result))
+        if len(self.history) > self.HISTORY_LIMIT:
+            del self.history[: len(self.history) - self.HISTORY_LIMIT]
+        return result
+
+    def apply_action(self, action, environment):
+        """Apply the contract action to the world. Metabolism is body-level."""
+        self.age += 1
+        self.energy -= self.metabolic_cost
+
+        blocked = False
+        if not action.rest:
+            target = (self.x + action.move[0], self.y + action.move[1])
+            target = Physics.clamp_position(target, environment.width, environment.height)
+            if environment.is_blocked(target):
+                blocked = True
+            else:
+                self.x, self.y = target
+
+        here = (self.x, self.y)
+        if environment.object_at(here) == "switch":
+            environment.activate_switch(here, self.age)
+        if here in environment.resources:
+            available = environment.resources[here]
+            collected = min(15, available)
+            environment.remove_resource(here, collected)
+            self.energy += collected * self.energy_per_resource
+            self.memory_store["last_fed_age"] = self.age
+            result = "ate"
+        elif action.rest:
+            result = "rested"
+        elif blocked:
+            result = "blocked"
+        else:
+            result = "moved"
+
+        if self.energy <= 0:
+            self.alive = False
+            result = "died"
+        return result
+
+    def execute_action(self, dx, dy, action_val=0.0, environment=None):
+        """v0.1 compatibility wrapper around :meth:`apply_action`."""
+        return self.apply_action(Action((dx, dy)), environment)
+
+    # ------------------------------------------------------------ cognition
+    def replace_architecture(self, architecture, reason="replaced"):
+        architecture.bind_limits(self.limits)
+        self.cognition = architecture
+        self.arch_history.record(architecture, reason=reason, generation=self.generation)
+        return self.cognition
+
+    def revert_architecture(self, version):
+        """Restore this organism's own architecture as it was at ``version``."""
+        architecture = self.arch_history.revert(version, limits=self.limits)
+        architecture.bind_limits(self.limits)
+        self.cognition = architecture
+        self.arch_history.record(architecture, reason="revert_to_%s" % version, generation=self.generation)
+        return self.cognition
+
+    def architecture_summary(self):
+        summary = dict(self.cognition.describe())
+        summary["organism_id"] = self.id
+        summary["generation"] = self.generation
+        summary["arch_type"] = self.arch_type
+        summary["history_versions"] = [entry["version"] for entry in self.arch_history.versions()]
+        return summary
+
+    # ------------------------------------------------------------- persist
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "x": self.x,
+            "y": self.y,
+            "energy": self.energy,
+            "age": self.age,
+            "generation": self.generation,
+            "parent_id": self.parent_id,
+            "alive": self.alive,
+            "cognition": self.cognition.to_dict(),
+            "arch_type": self.arch_type,
+            "parents": list(self.parents),
+            "arch_origin": dict(self.arch_origin),
+            "species": self.species_signature,
+            "arch_history": self.arch_history.to_dict(),
+            "memory_store": self.memory_store,
+            "history": self.history,
+            "mutation_log": self.mutation_log[-10:],
+            "memory": self.memory.to_dict(),
+            "metabolic_cost": self.metabolic_cost,
+            "energy_per_resource": self.energy_per_resource,
+            "start_energy": self.start_energy,
+        }
+
+    @classmethod
+    def from_dict(cls, data, limits=None):
+        data = data or {}
+        architecture = architecture_from_dict(data.get("cognition") or {}, limits=limits)
+        try:
+            energy = float(data.get("energy", 100))
+        except (TypeError, ValueError):
+            energy = 100.0
+        organism = cls(
+            x=data.get("x", 0),
+            y=data.get("y", 0),
+            energy=energy,
+            generation=data.get("generation", 1),
+            parent_id=data.get("parent_id"),
+            architecture=architecture,
+            limits=limits,
+            metabolic_cost=data.get("metabolic_cost", 2),
+            energy_per_resource=data.get("energy_per_resource", 3),
+            parents=data.get("parents"),
+            arch_origin=data.get("arch_origin"),
+            memory=MemorySystem.from_dict(data.get("memory")) if isinstance(data.get("memory"), dict) else None,
+        )
+        organism.id = str(data.get("id", organism.id))
+        try:
+            organism.age = int(data.get("age", 0))
+        except (TypeError, ValueError):
+            organism.age = 0
+        organism.alive = bool(data.get("alive", True))
+        memory = data.get("memory_store")
+        organism.memory_store = dict(memory) if isinstance(memory, dict) else {}
+        history = data.get("history")
+        organism.history = list(history) if isinstance(history, list) else []
+        if isinstance(data.get("arch_history"), dict):
+            organism.arch_history = ArchitectureHistory.from_dict(data["arch_history"])
+        mutation_log = data.get("mutation_log")
+        organism.mutation_log = list(mutation_log) if isinstance(mutation_log, list) else []
+        try:
+            organism.start_energy = max(1.0, float(data.get("start_energy", energy)))
+        except (TypeError, ValueError):
+            organism.start_energy = max(1.0, energy)
+        return organism
