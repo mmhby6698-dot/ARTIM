@@ -106,7 +106,7 @@ class SpeciesEngineTests(unittest.TestCase):
         self._temp.cleanup()
 
     def test_species_floor_restores_an_extinct_species(self):
-        graph = self.engine.spawn_organism(5, 5, arch_type="graph")
+        self.engine.spawn_organism(5, 5, arch_type="graph")
         reflex = self.engine.spawn_organism(6, 5, arch_type="reflex")
         self.engine.step()
         self.assertIn("reflex", self.engine.population_by_arch())

@@ -8,7 +8,6 @@ tick. When a step is blocked it replans instead of repeating the failure.
 
 from __future__ import annotations
 
-import math
 from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 

@@ -3,7 +3,7 @@ import unittest
 from core.engine import SimulationEngine as Engine
 from entity.organism import Organism
 from world.environment import Environment
-from cognition.planning import WorldModel, PlanningArchitecture
+from cognition.planning import WorldModel
 from cognition.registry import create_architecture
 
 

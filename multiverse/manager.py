@@ -151,7 +151,7 @@ class MultiverseManager:
         try:
             value = float(speed)
         except (TypeError, ValueError):
-            raise ValueError("speed must be a number")
+            raise ValueError("speed must be a number") from None
         world.speed = max(0.0, min(10.0, value))
         world.accumulator = 0.0
         return world

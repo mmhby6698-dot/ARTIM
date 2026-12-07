@@ -1,7 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 
-from core.engine import SimulationEngine
 from evaluation.benchmark import evaluate_architecture
 from god_mode.controller import GodController
 from multiverse.manager import MultiverseManager
@@ -202,7 +201,7 @@ class BazoShoGUI:
         w_scale = self.canvas_width / self.engine.env.width
         h_scale = self.canvas_height / self.engine.env.height
 
-        for pos, amount in self.engine.env.resources.items():
+        for pos in self.engine.env.resources:
             x1 = pos[0] * w_scale
             y1 = pos[1] * h_scale
             self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill="green", outline="")

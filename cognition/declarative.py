@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import random
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from cognition.contract import (
     Action,
@@ -28,7 +28,7 @@ from cognition.contract import (
     clamp,
     sign,
 )
-from cognition.safe_expr import SafeExpression, SafeExpressionError
+from cognition.safe_expr import SafeExpression
 
 __all__ = [
     "RuleTableArchitecture",
