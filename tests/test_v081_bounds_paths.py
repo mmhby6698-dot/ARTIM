@@ -87,8 +87,8 @@ class DefaultsTests(unittest.TestCase):
         self.assertGreater(len(engine.organisms), 0)
 
     def test_version_is_declared_once(self):
-        # bumped intentionally (0.11.0)
-        self.assertEqual(__version__, "0.11.0")
+        # bumped intentionally (0.12.0)
+        self.assertEqual(__version__, "0.12.0")
 
 
 class PathTests(unittest.TestCase):

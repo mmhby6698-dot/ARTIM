@@ -28,6 +28,7 @@ from storage.history import BoundedIdSet, HistoryManager
 from storage.persistence import Persistence
 from world.environment import Environment
 from world.physics import Physics
+from world.signals import SignalField
 
 
 class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
@@ -53,6 +54,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             height=self._int_config("world_height", 50),
             rng=self.world_rng,
         )
+        # v0.12 communication physics (local decaying pulses + human broadcast)
+        self._init_signals()
         self.organisms = []
         self.dead_organisms = []
         self.history = HistoryManager(dead_limit=self._int_config("dead_archive_limit", 500))
@@ -110,9 +113,85 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         except (TypeError, ValueError):
             return float(default)
 
+
+    def _init_signals(self):
+        """Attach a signal field to the environment (physics only, no fitness)."""
+        radius = float(self.config.get("signal_radius", self.config.get("social_radius", 5)) or 5)
+        duration = max(1, self._int_config("signal_duration", 5))
+        self.signal_emit_cost = max(0.0, float(self.config.get("signal_emit_cost", 0.5) or 0.0))
+        self.signal_emit_threshold = float(self.config.get("signal_emit_threshold", 0.33) or 0.33)
+        self.social_radius = max(0.0, radius)
+        self.env.signals = SignalField(sense_radius=self.social_radius, default_duration=duration)
+        self.env.social_radius = self.social_radius
+        self.env.signal_emit_cost = self.signal_emit_cost
+        self.env.signal_emit_threshold = self.signal_emit_threshold
+        self.env.signal_duration = duration
+        self.env.organism_positions = []
+        self.env.current_tick = 0
+        self.env.signal_emit_meta = self._signal_emit_meta
+
+    def _signal_emit_meta(self, organism):
+        signature = getattr(organism, "species_signature", None)
+        color = self.species_color(signature) if signature and hasattr(self, "species_color") else None
+        return color, signature
+
+    def _publish_social_state(self):
+        """Refresh neighbour index and advance the signal field one tick."""
+        self.env.current_tick = int(self.tick_count)
+        self.env.organism_positions = [
+            (organism.x, organism.y, organism.id)
+            for organism in self.organisms
+            if organism.alive
+        ]
+        self.env.social_radius = self.social_radius
+        self.env.signal_emit_cost = self.signal_emit_cost
+        self.env.signal_emit_threshold = self.signal_emit_threshold
+        if getattr(self.env, "signals", None) is not None:
+            self.env.signals.tick(self.tick_count)
+
+    def inject_human_stimulus(self, value, x=None, y=None, duration=None, broadcast=False):
+        """Place a human pulse in the world (broadcast or at a cell). Physics only."""
+        if getattr(self.env, "signals", None) is None:
+            self._init_signals()
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 0.0
+        duration = self.env.signal_duration if duration is None else max(1, int(duration))
+        if broadcast or (x is None and y is None):
+            pulse = self.env.signals.broadcast_human(value, tick=self.tick_count, duration=duration)
+        else:
+            pulse = self.env.signals.emit(
+                int(x), int(y), value, tick=self.tick_count,
+                source_id="human", kind="human", duration=duration,
+            )
+        self.lineage_events.append(
+            {
+                "tick": self.tick_count,
+                "event": "human_stimulus",
+                "value": pulse.get("value"),
+                "x": pulse.get("x"),
+                "y": pulse.get("y"),
+                "kind": pulse.get("kind"),
+                "duration": duration,
+            }
+        )
+        self.lineage_events = self.lineage_events[-500:]
+        return pulse
+
+    def recent_signals(self, limit=40):
+        signals = getattr(self.env, "signals", None)
+        return signals.recent(limit) if signals is not None else []
+
     def initialize_world(self):
         self.organisms = []
         self.dead_organisms = []
+        if getattr(self.env, "signals", None) is not None:
+            self.env.signals = type(self.env.signals)(
+                sense_radius=self.social_radius,
+                default_duration=getattr(self.env, "signal_duration", 5),
+            )
+            self.env.organism_positions = []
         self._archived = BoundedIdSet(self._archived.limit)
         self._archived_species = set()
         self.genealogy = Genealogy(memory_limit=self.genealogy.memory_limit)
@@ -226,6 +305,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
     def step(self):
         started = time.perf_counter()
         self.tick_count += 1
+        self._publish_social_state()
 
         interval = int(round(self._float_law("resource_spawn_interval", 10)))
         if interval > 0 and self.tick_count % interval == 0:
@@ -687,6 +767,11 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         }
         state.update(self.champions_to_dict())
         state.update(self.open_to_dict())
+        signals = getattr(self.env, "signals", None)
+        if signals is not None:
+            state["signals"] = signals.to_dict()
+        state["signal_emit_cost"] = self.signal_emit_cost
+        state["social_radius"] = self.social_radius
         return state
 
     def from_dict(self, data):
@@ -699,6 +784,19 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         environment = data.get("environment")
         if isinstance(environment, dict):
             self.env.from_dict(environment)
+        if isinstance(data.get("signals"), dict):
+            if getattr(self, "env", None) is not None:
+                if getattr(self.env, "signals", None) is None:
+                    self._init_signals()
+                self.env.signals = SignalField.from_dict(data["signals"])
+                self.env.social_radius = float(data.get("social_radius", self.social_radius))
+                self.social_radius = self.env.social_radius
+                try:
+                    self.signal_emit_cost = float(data.get("signal_emit_cost", self.signal_emit_cost))
+                except (TypeError, ValueError):
+                    pass
+                self.env.signal_emit_cost = self.signal_emit_cost
+                self.env.signal_emit_meta = self._signal_emit_meta
         self.organisms = []
         self._archived = BoundedIdSet(self._archived.limit)
         for organism_data in data.get("organisms") or []:

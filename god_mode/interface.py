@@ -177,6 +177,31 @@ class BazoShoGUI:
         ttk.Button(tab_open, text="خروجی CSV آمار دوره‌ها", command=self.gui_export_open_csv).pack(fill=tk.X, padx=10, pady=3)
         self._open_chart_key = None
 
+        # v0.12: human ↔ organism communication channel (physics only)
+        tab_comm = ttk.Frame(sidebar)
+        sidebar.add(tab_comm, text="ارتباط")
+        ttk.Label(
+            tab_comm,
+            text="پالس عددی به جهان بفرستید و سیگنال‌های موجودات را ببینید.\n"
+                 "هیچ پاداشی برای ارتباط وجود ندارد — فقط فیزیک.",
+            font=("Arial", 8), justify=tk.LEFT, wraplength=350,
+        ).pack(anchor=tk.W, padx=10, pady=(10, 4))
+        row = ttk.Frame(tab_comm)
+        row.pack(fill=tk.X, padx=10, pady=2)
+        ttk.Label(row, text="مقدار پالس (−۱ تا ۱):").pack(side=tk.LEFT)
+        self.comm_value = tk.StringVar(value="1.0")
+        ttk.Entry(row, textvariable=self.comm_value, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(tab_comm, text="ارسال پالس سراسری (همه می‌شنوند)", command=self.gui_send_broadcast).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_comm, text="ارسال پالس نزدیک موجود انتخاب‌شده", command=self.gui_send_near_selected).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_comm, text="انتخاب موجود با کلیک بعدی روی نقشه", command=self.gui_arm_select_organism).pack(fill=tk.X, padx=10, pady=2)
+        self.lbl_comm_focus = ttk.Label(tab_comm, text="موجود متمرکز: —", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_comm_focus.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Label(tab_comm, text="سیگنال‌های اخیر (موجود / انسان):").pack(anchor=tk.W, padx=10, pady=(6, 2))
+        self.comm_log = tk.Listbox(tab_comm, height=10)
+        self.comm_log.pack(fill=tk.BOTH, expand=True, padx=10, pady=2)
+        ttk.Button(tab_comm, text="به‌روزرسانی فهرست سیگنال‌ها", command=self.gui_refresh_comm_log).pack(fill=tk.X, padx=10, pady=3)
+        self._select_on_click = False
+
         # v0.8: independent parallel worlds
         tab_worlds = ttk.Frame(sidebar)
         sidebar.add(tab_worlds, text="جهان‌های موازی")
@@ -268,12 +293,24 @@ class BazoShoGUI:
             y1 = pos[1] * h_scale
             self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill="green", outline="")
 
+        signals = getattr(self.engine.env, "signals", None)
+        if signals is not None:
+            for pulse in list(signals.pulses):
+                if pulse.get("x") is None or pulse.get("y") is None:
+                    continue
+                px = pulse["x"] * w_scale
+                py = pulse["y"] * h_scale
+                color = pulse.get("color") or ("#c0392b" if str(pulse.get("kind", "")).startswith("human") else "#7f8c8d")
+                self.canvas.create_oval(px, py, px + w_scale * 0.7, py + h_scale * 0.7, outline=color, width=2)
+
         for organism in self.engine.organisms:
             if not organism.alive:
                 continue
             x1 = organism.x * w_scale
             y1 = organism.y * h_scale
             outline = "black" if organism.energy > 50 else "red"
+            if organism.id == self.selected_org_id:
+                outline = "#e67e22"
             self.canvas.create_rectangle(
                 x1,
                 y1,
@@ -281,6 +318,7 @@ class BazoShoGUI:
                 y1 + h_scale * 0.9,
                 fill=self._arch_color(organism),
                 outline=outline,
+                width=2 if organism.id == self.selected_org_id else 1,
             )
 
     def update_stats(self):
@@ -327,6 +365,7 @@ class BazoShoGUI:
                 self.engine.seed, (self.engine.open_best_ever or {}).get("lifespan", "—"))
         self.lbl_stats.config(text=text)
         self.update_open_panel()
+        self.update_comm_panel()
 
         self.org_listbox.delete(0, tk.END)
         alive = [organism for organism in self.engine.organisms if organism.alive]
@@ -427,11 +466,99 @@ class BazoShoGUI:
         messagebox.showinfo("ذخیره شد", "آمار دوره‌ها در این فایل ذخیره شد:\n%s" % path)
 
     # -------------------------------------------------------------- selection
+    
+    # ------------------------------------------------------- communication
+    def _parse_comm_value(self):
+        try:
+            value = float(self.comm_value.get())
+        except (TypeError, ValueError, AttributeError):
+            value = 0.0
+        return max(-1.0, min(1.0, value))
+
+    def gui_arm_select_organism(self):
+        self._select_on_click = True
+        self.status_message = "روی نقشه کلیک کنید تا موجود انتخاب شود"
+        self.update_stats()
+
+    def gui_send_broadcast(self):
+        value = self._parse_comm_value()
+        pulse = self.engine.inject_human_stimulus(value, broadcast=True)
+        self.status_message = "پالس سراسری %.2f ارسال شد (تا تیک %s)" % (value, pulse.get("expires"))
+        self.update_comm_panel()
+        self.update_stats()
+
+    def gui_send_near_selected(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست یا با کلیک انتخاب کنید.")
+            return
+        value = self._parse_comm_value()
+        pulse = self.engine.inject_human_stimulus(value, x=organism.x, y=organism.y)
+        self.status_message = "پالس %.2f کنار موجود %s ارسال شد (تا تیک %s)" % (value, organism.id, pulse.get("expires"))
+        self.update_comm_panel()
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_refresh_comm_log(self):
+        self.update_comm_panel()
+
+    def update_comm_panel(self):
+        if not hasattr(self, "comm_log"):
+            return
+        engine = self.engine
+        focus = self._selected_org()
+        if focus is None:
+            self.lbl_comm_focus.config(text="موجود متمرکز: — (از فهرست موجودات یا دکمهٔ انتخاب)")
+        else:
+            # one sense pass for the readout (does not advance the world)
+            engine._publish_social_state()
+            sensors = focus._sense(engine.env)
+            self.lbl_comm_focus.config(text=(
+                "موجود متمرکز: %s | گونه: %s | انرژی: %.1f | سن: %s\n"
+                "همسایه‌ها: %s | نزدیک‌ترین: فاصله %s\n"
+                "سیگنال محلی: مقدار %.2f شدت %.2f | پالس انسان: %.2f (سراسری %.2f)"
+            ) % (
+                focus.id, focus.species_signature, focus.energy, focus.age,
+                int(sensors.get("nearby_organisms", 0)),
+                ("—" if sensors.get("nearest_organism_dist", 999) >= 999 else "%.1f" % sensors["nearest_organism_dist"]),
+                sensors.get("signal_value", 0.0), sensors.get("signal_strength", 0.0),
+                sensors.get("human_value", 0.0), sensors.get("human_broadcast", 0.0),
+            ))
+        self.comm_log.delete(0, tk.END)
+        for entry in reversed(engine.recent_signals(60)):
+            kind = entry.get("kind") or "?"
+            who = entry.get("source_id") or "?"
+            pos = "(%s,%s)" % (entry.get("x"), entry.get("y")) if entry.get("x") is not None else "سراسری"
+            self.comm_log.insert(
+                tk.END,
+                "t%s %s %s val=%.2f @%s" % (entry.get("tick", entry.get("born", "?")), kind, who, float(entry.get("value") or 0.0), pos),
+            )
+
+    # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
         w_scale = self.canvas_width / self.engine.env.width
         h_scale = self.canvas_height / self.engine.env.height
         world_x = int(event.x / w_scale)
         world_y = int(event.y / h_scale)
+        if getattr(self, "_select_on_click", False):
+            self._select_on_click = False
+            picked = None
+            best = 1e9
+            for organism in self.engine.organisms:
+                if not organism.alive:
+                    continue
+                dist = abs(organism.x - world_x) + abs(organism.y - world_y)
+                if dist < best:
+                    best = dist
+                    picked = organism
+            if picked is not None and best <= 2:
+                self.selected_org_id = picked.id
+                self.status_message = "موجود %s انتخاب شد" % picked.id
+            else:
+                self.status_message = "موجودی نزدیک نقطهٔ کلیک نبود"
+            self.update_canvas()
+            self.update_stats()
+            return
         arch_type = self.arch_combo.get() or None
         self.god.spawn_organism(world_x, world_y, arch_type=arch_type)
         self.update_canvas()

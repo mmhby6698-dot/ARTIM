@@ -39,6 +39,25 @@ class Organism:
         "time_phase",
         "object_here",
         "object_switch",
+        # v0.12 communication / social (physics only; no fitness)
+        "nearby_organisms",
+        "nearest_organism_dist",
+        "nearest_organism_dx",
+        "nearest_organism_dy",
+        "signal_value",
+        "signal_strength",
+        "signal_dx",
+        "signal_dy",
+        "signal_dist",
+        "signal_here",
+        "signal_here_value",
+        "human_value",
+        "human_strength",
+        "human_dx",
+        "human_dy",
+        "human_dist",
+        "human_broadcast",
+        "human_broadcast_strength",
     )
 
     def __init__(
@@ -134,7 +153,33 @@ class Organism:
             dy = (nearest_pos[1] - self.y) / max(1.0, abs(nearest_pos[1] - self.y))
 
         here = (self.x, self.y)
-        return {
+        # v0.12: neighbours (other living organisms the world published this tick)
+        near_count = 0
+        near_dist = 999.0
+        near_dx = near_dy = 0.0
+        positions = getattr(environment, "organism_positions", None) or ()
+        sense_radius = float(getattr(environment, "social_radius", 5) or 5)
+        for ox, oy, oid in positions:
+            if oid == self.id:
+                continue
+            distance = Physics.distance((self.x, self.y), (ox, oy))
+            if distance > sense_radius:
+                continue
+            near_count += 1
+            if distance < near_dist:
+                near_dist = distance
+                if distance > 0:
+                    near_dx = (ox - self.x) / max(1.0, abs(ox - self.x))
+                    near_dy = (oy - self.y) / max(1.0, abs(oy - self.y))
+                else:
+                    near_dx = near_dy = 0.0
+
+        signal_sensors = {}
+        signals = getattr(environment, "signals", None)
+        if signals is not None:
+            signal_sensors = signals.sense_at(self.x, self.y, radius=sense_radius)
+
+        sensors = {
             "nearest_resource_dist": float(nearest_dist),
             "energy": float(self.energy),
             "energy_ratio": float(self.energy) / self.start_energy,
@@ -150,7 +195,26 @@ class Organism:
             "time_phase": float(self.age % 2),
             "object_here": 1.0 if environment.object_at(here) else 0.0,
             "object_switch": 1.0 if environment.object_at(here) == "switch" else 0.0,
+            "nearby_organisms": float(near_count),
+            "nearest_organism_dist": float(near_dist),
+            "nearest_organism_dx": float(near_dx),
+            "nearest_organism_dy": float(near_dy),
+            "signal_value": float(signal_sensors.get("signal_value", 0.0)),
+            "signal_strength": float(signal_sensors.get("signal_strength", 0.0)),
+            "signal_dx": float(signal_sensors.get("signal_dx", 0.0)),
+            "signal_dy": float(signal_sensors.get("signal_dy", 0.0)),
+            "signal_dist": float(signal_sensors.get("signal_dist", 1.0)),
+            "signal_here": float(signal_sensors.get("signal_here", 0.0)),
+            "signal_here_value": float(signal_sensors.get("signal_here_value", 0.0)),
+            "human_value": float(signal_sensors.get("human_value", 0.0)),
+            "human_strength": float(signal_sensors.get("human_strength", 0.0)),
+            "human_dx": float(signal_sensors.get("human_dx", 0.0)),
+            "human_dy": float(signal_sensors.get("human_dy", 0.0)),
+            "human_dist": float(signal_sensors.get("human_dist", 1.0)),
+            "human_broadcast": float(signal_sensors.get("human_broadcast", 0.0)),
+            "human_broadcast_strength": float(signal_sensors.get("human_broadcast_strength", 0.0)),
         }
+        return sensors
 
     def perceive_and_act(self, environment):
         """One full perception -> decision -> action -> learning cycle."""
@@ -223,6 +287,40 @@ class Organism:
         here = (self.x, self.y)
         if environment.object_at(here) == "switch":
             environment.activate_switch(here, self.age)
+        emitted = False
+        channels = getattr(action, "channel_values", None) or {}
+        try:
+            emit_value = float(channels.get("emit", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            emit_value = 0.0
+        emit_threshold = float(getattr(environment, "signal_emit_threshold", 0.33) or 0.33)
+        if emit_value > emit_threshold and getattr(environment, "signals", None) is not None:
+            cost = float(getattr(environment, "signal_emit_cost", 0.5) or 0.0)
+            if cost > 0:
+                self.energy -= cost
+            color = None
+            species = None
+            meta = getattr(environment, "signal_emit_meta", None)
+            if callable(meta):
+                try:
+                    color, species = meta(self)
+                except Exception:  # noqa: BLE001 - emitter metadata must never kill the body
+                    color, species = None, None
+            environment.signals.emit(
+                self.x,
+                self.y,
+                emit_value,
+                tick=int(getattr(environment, "current_tick", self.age) or self.age),
+                source_id=self.id,
+                kind="organism",
+                duration=getattr(environment, "signal_duration", None),
+                color=color,
+                species=species,
+            )
+            emitted = True
+            self.memory_store["last_emit_age"] = self.age
+            self.memory_store["last_emit_value"] = emit_value
+
         if here in environment.resources:
             available = environment.resources[here]
             collected = min(15, available)
@@ -231,6 +329,8 @@ class Organism:
             self.energy_gained += collected * self.energy_per_resource
             self.memory_store["last_fed_age"] = self.age
             result = "ate"
+        elif emitted:
+            result = "emitted"
         elif action.rest:
             result = "rested"
         elif blocked:

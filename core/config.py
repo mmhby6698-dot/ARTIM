@@ -69,6 +69,12 @@ DEFAULT_CONFIG = {
     "open_species_threshold": 4.0,
     "open_founder_connections": 2,
     "open_world_laws": {},
+    # v0.12 communication physics (no fitness / no reward)
+    "signal_radius": 5,
+    "social_radius": 5,
+    "signal_duration": 5,
+    "signal_emit_cost": 0.5,
+    "signal_emit_threshold": 0.33,
     "species_registry_limit": 200,
     "genealogy_memory_limit": 20000,
     "dead_archive_limit": 500,
