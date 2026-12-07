@@ -150,7 +150,11 @@ class OpenEvolutionMixin:
         if self.open_brain_cost <= 0 or not organism.alive:
             return
         cognition = organism.cognition
-        size = getattr(cognition, "hidden_count", lambda: 0)() + 0.25 * cognition.connection_count()
+        size = (
+            getattr(cognition, "hidden_count", lambda: 0)()
+            + 0.5 * getattr(cognition, "stm_count", lambda: 0)()
+            + 0.25 * cognition.connection_count()
+        )
         organism.energy -= self.open_brain_cost * size
         if organism.energy <= 0:
             organism.alive = False
@@ -302,6 +306,27 @@ class OpenEvolutionMixin:
         return dict(self.last_rebirth, ok=spawned > 0)
 
     # -------------------------------------------------------------- reports
+    def open_memory_stats(self) -> Dict[str, Any]:
+        """Population STM readout for the panel/logs — never used for selection."""
+        living = [o for o in self.organisms if o.alive]
+        sizes, acts, writes = [], [], []
+        for organism in living:
+            stats = getattr(organism.cognition, "stm_stats", None)
+            if not callable(stats):
+                continue
+            info = stats()
+            sizes.append(int(info.get("stm_size", 0)))
+            acts.append(float(info.get("stm_activity", 0.0)))
+            writes.append(float(info.get("stm_write_activity", 0.0)))
+        return {
+            "organisms": len(living),
+            "with_stm": sum(1 for size in sizes if size > 0),
+            "mean_stm_size": round(sum(sizes) / len(sizes), 3) if sizes else 0.0,
+            "mean_stm_activity": round(sum(acts) / len(acts), 4) if acts else 0.0,
+            "mean_stm_write": round(sum(writes) / len(writes), 4) if writes else 0.0,
+            "max_stm_size": max(sizes) if sizes else 0,
+        }
+
     def open_species_root(self) -> Optional[str]:
         roots = [tag for tag, node in self.open_species_tree.items() if node.get("parent") is None]
         return roots[0] if len(roots) == 1 else (roots[0] if roots else None)

@@ -7,11 +7,20 @@
 - پایتون: 3.13.5
 - کتابخانه خارجی: هیچ (فقط کتابخانه استاندارد)
 
+## نسخه ۰.۱۴.۰ (حافظهٔ کوتاه‌مدت)
+
+```
+Python 3.8   Ran 321 tests  OK
+Python 3.13  Ran 321 tests  OK
+```
+
+۸ آزمون در `tests/test_v014_stm.py`.
+
 ## نسخه ۰.۱۳.۰ (جهان پیشرفته)
 
 ```
-Python 3.8   Ran 313 tests  OK
-Python 3.13  Ran 313 tests  OK
+Python 3.8   Ran 321 tests  OK
+Python 3.13  Ran 321 tests  OK
 ```
 
 ۱۲ آزمون در `tests/test_v013_rich_world.py`.
@@ -19,8 +28,8 @@ Python 3.13  Ran 313 tests  OK
 ## نسخه ۰.۱۲.۰ (ارتباط)
 
 ```
-Python 3.8   Ran 313 tests  OK
-Python 3.13  Ran 313 tests  OK
+Python 3.8   Ran 321 tests  OK
+Python 3.13  Ran 321 tests  OK
 ```
 
 ۱۰ آزمون جدید در `tests/test_v012_communication.py`: حس همسایه، انتشار سیگنال و هزینهٔ انرژی، پالس انسان در حسگرها، نبود برازندگی در کد ارتباط، ذخیره/بارگذاری میدان سیگنال.
@@ -28,8 +37,8 @@ Python 3.13  Ran 313 tests  OK
 ## نسخه ۰.۱۱.۰ (تکامل آزاد)
 
 ```
-Python 3.8   Ran 313 tests  OK
-Python 3.13  Ran 313 tests  OK
+Python 3.8   Ran 321 tests  OK
+Python 3.13  Ran 321 tests  OK
 ```
 
 ۲۲ آزمون جدید در `tests/test_v011_open_evolution.py`: جهش در هر تولد، نبود هدف در کد، یک گونهٔ بنیان‌گذار، ریشهٔ واحد شجره، تکثیر طولانی‌عمرترین، آمار دوره و CSV، تعیین‌پذیری با بذر صریح، بذر تازه به‌صورت پیش‌فرض، ذخیره/بارگذاری، کنترل‌ها و تنظیمات.
