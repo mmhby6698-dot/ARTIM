@@ -163,6 +163,20 @@ class BazoShoGUI:
         ttk.Button(tab_champion, text="به‌روزرسانی فهرست", command=self.gui_refresh_champions).pack(fill=tk.X, padx=10, pady=3)
         self.gui_refresh_champions()
 
+        # v0.11: open-ended evolution (single founder, no goal)
+        tab_open = ttk.Frame(sidebar)
+        sidebar.add(tab_open, text="تکامل آزاد")
+        ttk.Button(tab_open, text="شروع جهان تازهٔ تکامل آزاد", command=self.gui_new_open_world).pack(fill=tk.X, padx=10, pady=(10, 3))
+        self.lbl_open = ttk.Label(tab_open, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_open.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Label(tab_open, text="نمودار هر دوره: آبی = بیشترین عمر، نارنجی = اندازهٔ مغز (اتصال‌ها)", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
+        self.open_chart = tk.Canvas(tab_open, width=350, height=190, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
+        self.open_chart.pack(padx=10, pady=4)
+        self.lbl_open_tree = ttk.Label(tab_open, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_open_tree.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Button(tab_open, text="خروجی CSV آمار دوره‌ها", command=self.gui_export_open_csv).pack(fill=tk.X, padx=10, pady=3)
+        self._open_chart_key = None
+
         # v0.8: independent parallel worlds
         tab_worlds = ttk.Frame(sidebar)
         sidebar.add(tab_worlds, text="جهان‌های موازی")
@@ -308,7 +322,11 @@ class BazoShoGUI:
             __version__,
             ("\nوضعیت: %s" % self.status_message) if self.status_message else "",
         )
+        if getattr(self.engine, "open_mode", False):
+            text += "\nتکامل آزاد | بذر (seed): %s | بیشترین عمر تاکنون: %s" % (
+                self.engine.seed, (self.engine.open_best_ever or {}).get("lifespan", "—"))
         self.lbl_stats.config(text=text)
+        self.update_open_panel()
 
         self.org_listbox.delete(0, tk.END)
         alive = [organism for organism in self.engine.organisms if organism.alive]
@@ -320,6 +338,93 @@ class BazoShoGUI:
             )
         if self.selected_org_id is not None and all(organism.id != self.selected_org_id for organism in alive):
             self.selected_org_id = None
+
+    # ------------------------------------------------------- open evolution
+    def update_open_panel(self):
+        engine = self.engine
+        if not hasattr(self, "lbl_open"):
+            return
+        if not getattr(engine, "open_mode", False):
+            self.lbl_open.config(text="این جهان در حالت کلاسیک است. برای تکامل آزاد دکمهٔ بالا را بزنید.")
+            self.lbl_open_tree.config(text="")
+            self.open_chart.delete("all")
+            self._open_chart_key = None
+            return
+        current = engine.open_current_era_stats()
+        done = engine.open_era_stats
+        best_ever = engine.open_best_ever or {}
+        living = [o for o in engine.organisms if o.alive]
+        mean_conn = sum(o.cognition.connection_count() for o in living) / len(living) if living else 0.0
+        self.lbl_open.config(text=(
+            "حالت: تکامل آزاد | بذر تصادفی (seed): %s\n"
+            "دوره (Era): %d | تیک‌های این دوره: %d | زنده: %d | تولدها: %d\n"
+            "بیشترین عمر این دوره: %d | میانگین عمر این دوره: %s\n"
+            "بیشترین عمر تاکنون: %s | بیشترین نسل: %d\n"
+            "اندازهٔ مغز (میانگین زنده‌ها): %.1f اتصال | دوره‌های پایان‌یافته: %d"
+        ) % (
+            engine.seed, current["era"], current["duration"], len(living), current["births"],
+            current["max_lifespan"], current["mean_lifespan"], best_ever.get("lifespan", "—"),
+            current["max_generation"], mean_conn, len(done),
+        ))
+        tree = engine.open_species_tree_summary()
+        self.lbl_open_tree.config(text=(
+            "درخت گونه‌ها: ریشه = %s (نیای %s)\n"
+            "همهٔ گونه‌ها از همین یک نیا: %d گونه، %d گونهٔ نوادگان، عمیق‌ترین شاخه %d | گونه‌های زنده: %d"
+        ) % (", ".join(tree["roots"]) or "—", tree["root_id"] or "—", tree["species_total"],
+             tree["descended"], tree["max_depth"], len(tree["alive_species"])))
+        key = (id(engine), len(done))
+        if key != self._open_chart_key:
+            self._open_chart_key = key
+            self.draw_open_chart(done)
+
+    def draw_open_chart(self, rows):
+        chart = self.open_chart
+        chart.delete("all")
+        width, height, pad = 350, 190, 24
+        chart.create_line(pad, height - pad, width - 6, height - pad, fill="#888888")
+        chart.create_line(pad, 6, pad, height - pad, fill="#888888")
+        rows = list(rows)[-200:]
+        if len(rows) < 2:
+            chart.create_text(width // 2, height // 2, text="پس از چند دوره نمودار رسم می‌شود", fill="#777777")
+            return
+        series = [
+            ([float(r.get("max_lifespan", 0)) for r in rows], "#1f5fd0"),
+            ([float(r.get("best_connections", 0)) for r in rows], "#e67e22"),
+        ]
+        span_x = (width - pad - 10) / float(len(rows) - 1)
+        for values, color in series:
+            top = max(values) or 1.0
+            points = []
+            for index, value in enumerate(values):
+                points += [pad + index * span_x, height - pad - (value / top) * (height - pad - 12)]
+            chart.create_line(*points, fill=color, width=2)
+            chart.create_text(width - 8, 10 if color == "#1f5fd0" else 22, anchor=tk.NE, fill=color,
+                              text="max %d" % max(values))
+        chart.create_text(pad, height - 8, anchor=tk.W, text="دوره %s" % rows[0].get("era"), fill="#555555")
+        chart.create_text(width - 8, height - 8, anchor=tk.E, text="دوره %s" % rows[-1].get("era"), fill="#555555")
+
+    def gui_new_open_world(self):
+        world = self.multiverse.create_world(
+            name="تکامل آزاد", config_overrides={"evolution_mode": "open"}, activate=True,
+        )
+        self.engine = world.engine
+        self.god.engine = self.engine
+        self.selected_org_id = None
+        self.status_message = "جهان تکامل آزاد با بذر %s ساخته شد" % self.engine.seed
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+
+    def gui_export_open_csv(self):
+        if not getattr(self.engine, "open_mode", False):
+            messagebox.showwarning("توجه", "جهان فعال در حالت تکامل آزاد نیست.")
+            return
+        try:
+            path = self.engine.export_open_era_csv()
+        except OSError as exc:
+            messagebox.showerror("خطا", "ذخیرهٔ CSV ممکن نشد: %s" % exc)
+            return
+        messagebox.showinfo("ذخیره شد", "آمار دوره‌ها در این فایل ذخیره شد:\n%s" % path)
 
     # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
