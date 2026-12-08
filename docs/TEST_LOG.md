@@ -7,6 +7,15 @@
 - پایتون: 3.13.5
 - کتابخانه خارجی: هیچ (فقط کتابخانه استاندارد)
 
+## نسخه ۲.۰.۰-alpha.3 (زمینه‌مندی نماد)
+
+```
+Python 3.8  (numpy 1.24.4)  Ran 425 tests  OK (3 skipped)
+Python 3.13 (numpy 2.5.5)   Ran 425 tests  OK
+```
+
+۴ آزمون تازه در `tests/test_v2_symbol_grounding.py`.
+
 ## نسخه ۲.۰.۰-alpha.2 (ماندگاری)
 
 ```
