@@ -1,2 +1,0 @@
-# BazoSho v0.1 Requirements
-# No heavy dependencies required. Standard library only (tkinter, json, math, random, uuid, etc.)

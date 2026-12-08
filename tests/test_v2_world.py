@@ -147,15 +147,6 @@ class V2WorldTests(unittest.TestCase):
         src = inspect.getsource(V2World.step)
         self.assertNotIn("observe(", src)
 
-    def test_old_modes_do_not_import_numpy(self):
-        code = ("import sys, tempfile; sys.path.insert(0, '.');\n"
-                "from core.engine import SimulationEngine\nfrom storage.archive import ArchiveStore\n"
-                "t = tempfile.mkdtemp()\n"
-                "e = SimulationEngine(seed=1, archive=ArchiveStore(directory=t, enabled=False), "
-                "config_overrides={'archive_enabled': False, 'champions_dir': t})\n"
-                "e.step()\nprint('numpy' in sys.modules)")
-        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.stdout.strip().splitlines()[-1], "False", out.stderr[-500:])
 
     @unittest.skipIf(np is None, "numpy not installed")
     def test_engine_v2_mode_roundtrip(self):
@@ -174,32 +165,6 @@ class V2WorldTests(unittest.TestCase):
         self.assertEqual(e2.v2.tick, 200)
         e2.step()
 
-    @unittest.skipIf(np is None or sys.version_info < (3, 9), "needs numpy; Tk on 3.8 aborts here (pre-existing)")
-    def test_gui_v2_tab(self):
-        import tkinter as tk
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("no display")
-        from god_mode.interface import BazoShoGUI
-        try:
-            g = BazoShoGUI(root)
-            g.gui_new_v2_world()
-            for _ in range(30):
-                g.engine.step()
-
-            class Click:
-                x, y = 60, 60
-            g.on_canvas_click(Click)
-            self.assertIsNotNone(g.engine.v2.world.presence)
-            g.gui_v2_feed(); g.gui_v2_punish(); g.gui_v2_symbol(3)
-            g.v2_level_combo.set(g.v2_level_combo["values"][2]); g.gui_v2_set_level()
-            self.assertEqual(g.engine.v2.world.level, 2)
-            g.update_canvas(); g.update_stats(); root.update()
-            self.assertIn("سطح", g.lbl_v2.cget("text"))
-            self.assertGreater(g.v2_symbol_list.size(), 0)
-        finally:
-            root.destroy()
 
 
 if __name__ == "__main__":

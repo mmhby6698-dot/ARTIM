@@ -15,10 +15,8 @@ env/
 
 # Runtime outputs (created next to main.py when the app runs)
 /archive/
-/multiverse_worlds/
-/architectures/
+!/brains/v2_trained.npz
 /save_state.json
-/champions/
 *.tmp
 
 # Editors / OS

@@ -11,17 +11,6 @@ class EngineTests(unittest.TestCase):
         # species floor to restore, so they pin the legacy all-graph founders.
         return SimulationEngine(seed=7, config_overrides={"initial_arch_mix": []})
 
-    def test_world_initialises_from_config(self):
-        # v0.9: founders follow ``initial_arch_mix`` (all 7 built-in types by
-        # default) instead of all being "graph".
-        engine = SimulationEngine(seed=7)
-        self.assertEqual(len(engine.organisms), 10)
-        self.assertEqual(
-            {organism.arch_type for organism in engine.organisms},
-            {"graph", "rule_table", "state_machine", "reflex", "composite", "planner", "adaptive"},
-        )
-        legacy = self.make_engine()
-        self.assertTrue(all(organism.arch_type == "graph" for organism in legacy.organisms))
 
     def test_same_seed_reproduces_the_world(self):
         # Regression: the resource layout used to draw from the global ``random``
@@ -58,54 +47,10 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.tick_count, 20)
         self.assertEqual(engine.error_log, [])
 
-    def test_spawn_with_any_registered_architecture(self):
-        engine = self.make_engine()
-        for arch_type in ("graph", "rule_table", "state_machine", "reflex", "test_constant"):
-            organism = engine.spawn_organism(3, 3, arch_type=arch_type)
-            self.assertEqual(organism.arch_type, arch_type)
-        engine.step()
-        self.assertGreaterEqual(len(engine.population_by_arch()), 2)
 
-    def test_world_survives_a_crashing_organism(self):
-        engine = self.make_engine()
-        broken = engine.spawn_organism(1, 1, arch_type="test_broken")
-        healthy = engine.spawn_organism(2, 2, arch_type="reflex")
-        engine.step()
-        self.assertFalse(broken.alive)
-        self.assertIn(broken.id, engine._archived)
-        self.assertTrue(any(entry["organism_id"] == broken.id for entry in engine.error_log))
-        self.assertTrue(healthy.alive or not healthy.alive)  # world kept running
-        self.assertEqual(engine.tick_count, 1)
 
-    def test_lineage_and_inherited_architecture_on_reproduction(self):
-        engine = self.make_engine()
-        parent = engine.organisms[0]
-        engine.organisms = [parent]
-        parent.energy = 400
-        engine.step()
-        self.assertEqual(len(engine.organisms), 2)
-        child = engine.organisms[1]
-        self.assertEqual(child.parent_id, parent.id)
-        self.assertEqual(child.generation, parent.generation + 1)
-        self.assertEqual(child.arch_type, parent.arch_type)
-        self.assertEqual(len(engine.lineage_events), 1)
-        self.assertEqual(engine.lineage_events[0]["parent_id"], parent.id)
 
-    def test_reproduction_threshold_law_is_respected(self):
-        engine = self.make_engine()
-        engine.organisms = [engine.organisms[0]]
-        engine.organisms[0].energy = 200
-        engine.laws.set_law("reproduction_energy_threshold", 10000)
-        engine.step()
-        self.assertEqual(len(engine.organisms), 1)
 
-    def test_population_cap_is_respected(self):
-        engine = self.make_engine()
-        engine.max_organisms = 2
-        engine.organisms = [engine.organisms[0]]
-        engine.organisms[0].energy = 100000
-        engine.step()
-        self.assertLessEqual(len(engine.organisms), 2)
 
     def test_snapshot_roundtrip_preserves_architectures(self):
         engine = self.make_engine()

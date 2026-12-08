@@ -5,9 +5,8 @@ part of the engine's reproduction, reseeding, gating or mutation reads these
 numbers — they exist only for the panel, logs and experiments.
 
 * edge time: share of organism-ticks spent on / near the *former* borders
-  (on a torus there are no borders; a uniform population gives the baseline
+  (on a torus there are no borders; a uniform wanderer gives the baseline
   shares ``edge_baseline`` / ``band_baseline``);
-* species Shannon entropy H and effective number e^H;
 * STM memory reads / writes (connections actually reading a slot, slots that
   actually changed);
 * prediction error of the predict_* heads versus a naive "same as last tick"
@@ -19,22 +18,9 @@ numbers — they exist only for the panel, logs and experiments.
 from __future__ import annotations
 
 import math
-from collections import Counter
-from typing import Any, Dict, Iterable
+from typing import Any, Dict
 
-__all__ = ["ObservationRecorder", "shannon"]
-
-
-def shannon(labels: Iterable[Any]) -> Dict[str, float]:
-    counts = Counter(labels)
-    total = float(sum(counts.values()))
-    if total <= 0:
-        return {"H": 0.0, "eH": 0.0, "richness": 0}
-    h = 0.0
-    for value in counts.values():
-        p = value / total
-        h -= p * math.log(p)
-    return {"H": h, "eH": math.exp(h), "richness": len(counts)}
+__all__ = ["ObservationRecorder"]
 
 
 class _Pearson:
@@ -170,11 +156,6 @@ class ObservationRecorder:
             out["edge_baseline_pct"] = round(100.0 * (cells - inner_w * inner_h) / cells, 3)
             iw, ih = max(0, w - 2 * (band + 1)), max(0, h - 2 * (band + 1))
             out["band_baseline_pct"] = round(100.0 * (cells - iw * ih) / cells, 3)
-            labels = [o.species_signature for o in engine.organisms if o.alive]
-            div = shannon(labels)
-            out["species_H"] = round(div["H"], 4)
-            out["species_eH"] = round(div["eH"], 4)
-            out["species_richness"] = div["richness"]
             out["topology"] = getattr(env, "topology_mode", "bounded")
             out["move_stats"] = dict(getattr(env, "move_stats", {}) or {})
         return out

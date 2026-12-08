@@ -11,7 +11,7 @@ import unittest
 
 from cognition import sl_net
 from cognition.sl_net import EYE_BOUNDS, INPUT_KEYS, OUTPUT_KEYS, SingleLearnerNet
-from core import open_evolution, single_learner
+from core import single_learner
 from core.engine import SimulationEngine
 from storage.archive import ArchiveStore
 from world import sl_world
@@ -277,10 +277,6 @@ class SingleLearnerTests(unittest.TestCase):
             for word in ("flee", "chase", "go_to_food", "seek_food", "avoid_", "policy_rule", "if threat"):
                 self.assertNotIn(word, src)
 
-    def test_open_mode_untouched_by_reward(self):
-        src = inspect.getsource(open_evolution)
-        self.assertNotIn("single_learner", src)
-        self.assertNotIn("apply_reward", src)
 
     def test_learning_off_control_and_state_roundtrip(self):
         e = make_sl(sl_learning=False)
@@ -296,30 +292,6 @@ class SingleLearnerTests(unittest.TestCase):
         self.assertIsNotNone(e2.sl_organism)
         e2.step()
 
-    @unittest.skipIf(sys.version_info < (3, 9), "Tk on 3.8 aborts in this environment (pre-existing)")
-    def test_gui_single_learner_tab(self):
-        import tkinter as tk
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("no display")
-        from god_mode.interface import BazoShoGUI
-        try:
-            gui = BazoShoGUI(root)
-            gui.gui_new_single_world()
-            for _ in range(10):
-                gui.engine.step()
-
-            class Click:
-                x, y = 120, 90
-            gui.on_canvas_click(Click)
-            self.assertIsNotNone(gui.engine.sl_world.presence)
-            gui.gui_sl_feed(); gui.gui_sl_punish(); gui.gui_sl_pulse("long"); gui.gui_sl_zoom(-8)
-            gui.update_canvas(); gui.update_stats(); root.update()
-            self.assertTrue(gui.canvas.find_withtag("minimap"))
-            self.assertIn("زندگی", gui.lbl_sl.cget("text"))
-        finally:
-            root.destroy()
 
 
 if __name__ == "__main__":

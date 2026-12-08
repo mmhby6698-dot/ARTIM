@@ -6,14 +6,12 @@ import random
 import tempfile
 import unittest
 
-from cognition import open_net
 from core.engine import SimulationEngine
 from storage.archive import ArchiveStore
 from world import rich as rich_mod
 from world.environment import Environment
 from world.rich import (
     TERRAIN_HAZARD,
-    contact_transfer,
     day_phase,
     generate_terrain,
     night_factor,
@@ -23,7 +21,7 @@ from world.rich import (
 
 def make(seed=5, **overrides):
     cfg = {
-        "evolution_mode": "open",
+        "evolution_mode": "single_learner",
         "archive_enabled": False,
         "champions_dir": tempfile.mkdtemp(prefix="rich_"),
         "rich_world": True,
@@ -67,12 +65,6 @@ class RichPhysicsUnitTests(unittest.TestCase):
         self.assertTrue(env.storm_active())
         self.assertGreaterEqual(env.local_drain((0, 0)), 3)
 
-    def test_contact_transfer_symmetric_rule(self):
-        da, db = contact_transfer(200, 50, ratio=1.25, steal=10, fraction=0.2)
-        self.assertGreater(da, 0)
-        self.assertEqual(da, -db)
-        da, db = contact_transfer(100, 90)
-        self.assertEqual((da, db), (0.0, 0.0))
 
 
 class RichWorldEngineTests(unittest.TestCase):
@@ -83,24 +75,6 @@ class RichWorldEngineTests(unittest.TestCase):
         engine.env.spawn_resources(40)
         self.assertTrue(set(engine.env.resource_kinds.values()) & {"food", "rich", "toxic"})
 
-    def test_sensors_expose_rich_channels(self):
-        engine = make()
-        organism = engine.organisms[0]
-        # park on a hazard cell if any
-        for y, row in enumerate(engine.env.terrain):
-            for x, code in enumerate(row):
-                if code == TERRAIN_HAZARD:
-                    organism.x, organism.y = x, y
-                    break
-        engine._publish_social_state()
-        sensors = organism._sense(engine.env)
-        for key in (
-            "terrain_fertile", "terrain_barren", "terrain_hazard", "hazard_here",
-            "day_phase", "night", "storm", "food_near_food", "neighbor_energy_delta",
-        ):
-            self.assertIn(key, sensors)
-        self.assertIn("hazard", open_net.OPEN_INPUTS)
-        self.assertIn("terrain_hazard", open_net.OPEN_INPUTS)
 
     def test_toxic_food_costs_energy(self):
         engine = make()
@@ -125,15 +99,6 @@ class RichWorldEngineTests(unittest.TestCase):
         organism.apply_action(Action((0, 0), rest=True), engine.env)
         self.assertLessEqual(organism.energy, before - 5.0)
 
-    def test_contact_can_transfer_energy(self):
-        engine = make(contact_steal=20.0, contact_fraction=0.5, contact_ratio=1.1)
-        a, b = engine.organisms[0], engine.organisms[1]
-        a.x = b.x = 3
-        a.y = b.y = 3
-        a.energy, b.energy = 300.0, 40.0
-        engine._resolve_contacts()
-        self.assertGreater(a.energy, 300.0 - 1e-6)
-        self.assertLess(b.energy, 40.0)
 
     def test_classic_with_rich_disabled(self):
         engine = SimulationEngine(

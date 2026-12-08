@@ -1,80 +1,171 @@
-"""GUI for ARTIM v2: tab, world view, symbol buttons, curves.
+"""GUI for ARTIM v2 (the default organism): status, learning indicator, controls, charts.
 
-Buttons only inject raw physics/feelings/symbols. No meaning is assigned.
+Buttons only inject raw physics / feelings / symbols. No meaning is assigned.
+All numbers are shown in their own labels (see ``ui_common``).
 """
 
+import math
 import tkinter as tk
 from tkinter import ttk
 
-V2_CELL_COLORS = {1: "#27ae60", 2: "#8e44ad", 3: "#7f8c8d", 4: "#a0522d", 5: "#d4ac0d", 6: "#1e8449"}
-LEVEL_NAMES = ("L0 غذا + حضور", "L1 + سمی، روز/شب", "L2 + شکارچی", "L3 + سنگ/پناه/طوفان", "L4 + دانه/کاشت")
+from god_mode import ui_common as ui
+
+V2_CELL_COLORS = {1: ui.C_FOOD, 2: ui.C_TOXIC, 3: ui.C_STONE, 4: ui.C_WOOD, 5: ui.C_SEED, 6: ui.C_PLANT}
+LEVEL_NAMES = ("سطح ۰", "سطح ۱", "سطح ۲", "سطح ۳", "سطح ۴")
+LEVEL_MEANING = (
+    "فقط غذا و شما در جهان هستید؛ ساده‌ترین جهان.",
+    "غذای سمی و شب و روز هم اضافه شده است.",
+    "شکارچی‌ها آمده‌اند و باید از آن‌ها دور بماند.",
+    "سنگ، چوب، پناه و طوفان هم هست.",
+    "دانه‌ها را می‌شود کاشت و غذا ساخت؛ سخت‌ترین جهان.",
+)
+V2_LEGEND = (
+    ("organism", ui.C_ORGANISM, "موجود، پیکانش جهت نگاه است"),
+    ("circle", ui.C_FOOD, "غذا"),
+    ("circle", ui.C_TOXIC, "غذای سمی"),
+    ("triangle", ui.C_PREDATOR, "شکارچی"),
+    ("square", ui.C_STONE, "سنگ"),
+    ("square", ui.C_WOOD, "چوب"),
+    ("dashed", "#555555", "پناه (جای دورِ بسته)"),
+    ("dot", ui.C_SEED, "دانه"),
+    ("square", ui.C_PLANT, "گیاه در حال رشد"),
+    ("ring", ui.C_PRESENCE, "نقطهٔ حضور شما"),
+    ("square", ui.C_NIGHT, "زمینهٔ تیره یعنی شب"),
+)
 
 
 class V2Panel:
-    def _build_v2_tab(self, sidebar):
-        tab = ttk.Frame(sidebar)
-        sidebar.add(tab, text="v2")
-        ttk.Button(tab, text="شروع جهان تازهٔ ARTIM v2", command=self.gui_new_v2_world).pack(fill=tk.X, padx=10, pady=(8, 3))
-        row = ttk.Frame(tab)
-        row.pack(fill=tk.X, padx=10, pady=2)
-        ttk.Button(row, text="غذا/نوازش (لذت)", command=self.gui_v2_feed).pack(side=tk.LEFT, expand=True, fill=tk.X)
-        ttk.Button(row, text="تنبیه (درد)", command=self.gui_v2_punish).pack(side=tk.LEFT, expand=True, fill=tk.X)
-        ttk.Label(tab, text="نماد بفرستید (بدون معنای از پیش):", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
-        srow = ttk.Frame(tab)
-        srow.pack(fill=tk.X, padx=10, pady=2)
-        for k in range(8):
-            ttk.Button(srow, text=str(k), width=3, command=lambda k=k: self.gui_v2_symbol(k)).pack(side=tk.LEFT, expand=True, fill=tk.X)
-        lrow = ttk.Frame(tab)
-        lrow.pack(fill=tk.X, padx=10, pady=2)
-        self.v2_level_combo = ttk.Combobox(lrow, state="readonly", values=LEVEL_NAMES, width=24)
+    # ------------------------------------------------------------- layout
+    def _build_v2_tab(self, parent):
+        sf = ui.ScrollFrame(parent)
+        body = sf.body
+        ui.rtl_label(body, "موجود اصلی: یک موجود که از صفر یاد می‌گیرد", style="Title.TLabel").pack(fill=tk.X, padx=8, pady=(8, 2))
+
+        box = ttk.LabelFrame(body, text="وضعیت موجود")
+        box.pack(fill=tk.X, padx=8, pady=4)
+        g = self.v2_grid = ui.ValueGrid(box)
+        g.add("energy", "انرژی", "مثل سوخت است. اگر صفر شود موجود می‌میرد.", bar=True, maximum=200)
+        g.add("health", "سلامت", "از روی انرژی و نزدیکی شکارچی حدس زده می‌شود.")
+        g.add("age", "سن این زندگی (گام)", "چند گام است که در این زندگی زنده مانده.")
+        g.add("life", "شمارهٔ زندگی", "هر بار که می‌میرد زندگی تازه‌ای شروع می‌شود و یادگیری‌اش می‌ماند.")
+        g.add("level", "سطح جهان", "سختی جهان؛ خودکار بالا و پایین می‌شود.")
+        g.add("maxlevel", "بالاترین سطحی که رسیده", "بیشترین سختی که تا حالا از پسش برآمده.")
+        g.add("time", "روز یا شب", "شب‌ها دید موجود ضعیف‌تر است.")
+        g.add("feeling", "احساس لحظه‌ای", "عدد مثبت یعنی لذت و منفی یعنی درد.")
+        g.add("mood", "حال او", "خلاصهٔ احساس لحظه‌ای.")
+        g.frame.pack(fill=tk.X, padx=6, pady=4)
+        self.v2_level_hint = ui.rtl_label(box, "", style="Hint.TLabel")
+        self.v2_level_hint.pack(fill=tk.X, padx=8, pady=(0, 4))
+
+        learn = ttk.LabelFrame(body, text="چه چیزی یاد می‌گیرد؟")
+        learn.pack(fill=tk.X, padx=8, pady=4)
+        lg = self.v2_learn = ui.ValueGrid(learn)
+        lg.add("pred", "پیش‌بینی جهان", "آیا حدس او دربارهٔ لحظهٔ بعد از یک حدس ساده بهتر است؟")
+        lg.add("err", "خطای پیش‌بینی او", "هرچه کمتر، بهتر.")
+        lg.add("base", "خطای حدس ساده", "حدس ساده یعنی «همه‌چیز همان‌طور می‌ماند».")
+        lg.add("trend", "آموزش‌پذیری", "عمر زندگی‌های اخیر نسبت به قبل بهتر شده یا نه.")
+        lg.add("curious", "کنجکاوی", "چقدر چیز غیرمنتظره دیده است.")
+        lg.add("last", "عمر آخرین زندگی", "بر حسب گام.")
+        lg.add("mean10", "میانگین عمر ۱۰ زندگی اخیر", "بر حسب گام.")
+        lg.add("best", "طولانی‌ترین عمر", "بر حسب گام.")
+        lg.frame.pack(fill=tk.X, padx=6, pady=4)
+        self.v2_status_line = ui.rtl_label(learn, "", wraplength=390)
+        self.v2_status_line.pack(fill=tk.X, padx=8, pady=(2, 6))
+
+        inter = ttk.LabelFrame(body, text="تعامل با موجود")
+        inter.pack(fill=tk.X, padx=8, pady=4)
+        row = ttk.Frame(inter)
+        row.pack(fill=tk.X, padx=6, pady=3)
+        b1 = ttk.Button(row, text="غذا و نوازش", command=self.gui_v2_feed)
+        b2 = ttk.Button(row, text="تنبیه", command=self.gui_v2_punish)
+        b1.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=2)
+        b2.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=2)
+        ui.tip(b1, "به او لذت و کمی انرژی می‌دهد. معنای از پیش ندارد؛ او خودش باید رابطه را یاد بگیرد.")
+        ui.tip(b2, "به او کمی درد می‌دهد.")
+        ui.rtl_label(inter, "نماد بفرستید (هشت صدای بی‌معنی):", style="Hint.TLabel").pack(fill=tk.X, padx=8)
+        srow = ttk.Frame(inter)
+        srow.pack(fill=tk.X, padx=6, pady=2)
+        for k in reversed(range(8)):
+            b = ttk.Button(srow, text=str(k), width=3, command=lambda k=k: self.gui_v2_symbol(k))
+            b.pack(side=tk.RIGHT, expand=True, fill=tk.X)
+            ui.tip(b, "نماد %d را برای موجود می‌فرستد؛ هنوز هیچ معنایی ندارد." % k)
+        self.v2_presence_var = tk.BooleanVar(value=True)
+        c = ttk.Checkbutton(inter, text="حضور من برای موجود دیده شود", variable=self.v2_presence_var,
+                            command=self.gui_v2_toggle_presence)
+        c.pack(anchor="e", padx=8, pady=2)
+        ui.tip(c, "اگر خاموش باشد، نقطهٔ حضور شما برای موجود نامرئی می‌شود (برای آزمون نماد لازم است).")
+        prow = ttk.Frame(inter)
+        prow.pack(fill=tk.X, padx=6, pady=2)
+        bp = ttk.Button(prow, text="حذف نقطهٔ حضور", command=self.gui_v2_clear_presence)
+        bp.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=2)
+        ui.rtl_label(inter, "روی نقشه کلیک کنید تا نقطهٔ حضور شما همان‌جا بیفتد.", style="Hint.TLabel").pack(fill=tk.X, padx=8)
+        lrow = ttk.Frame(inter)
+        lrow.pack(fill=tk.X, padx=6, pady=3)
+        bl = ttk.Button(lrow, text="تنظیم سطح", command=self.gui_v2_set_level)
+        bl.pack(side=tk.LEFT)
+        self.v2_level_combo = ttk.Combobox(lrow, state="readonly", values=LEVEL_NAMES, width=10, justify="right")
         self.v2_level_combo.set(LEVEL_NAMES[0])
-        self.v2_level_combo.pack(side=tk.LEFT, expand=True, fill=tk.X)
-        ttk.Button(lrow, text="تنظیم سطح", command=self.gui_v2_set_level).pack(side=tk.LEFT)
-        ttk.Button(tab, text="حذف حضور انسان", command=self.gui_v2_clear_presence).pack(fill=tk.X, padx=10, pady=2)
-        ttk.Label(tab, text="کلیک روی نقشه = جای حضور شما", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
-        self.lbl_v2 = ttk.Label(tab, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
-        self.lbl_v2.pack(anchor=tk.W, padx=10, pady=4)
-        ttk.Label(tab, text="آبی = طول عمر هر زندگی | قرمز = کنجکاوی | سبز = خطای پیش‌بینی", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
-        self.v2_chart = tk.Canvas(tab, width=350, height=130, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
-        self.v2_chart.pack(padx=10, pady=3)
-        ttk.Label(tab, text="گزارش نمادها:", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
-        self.v2_symbol_list = tk.Listbox(tab, height=7)
-        self.v2_symbol_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=3)
+        self.v2_level_combo.pack(side=tk.RIGHT)
+        ui.tip(bl, "سطح جهان را دستی عوض می‌کند. جهان خودش هم بر اساس عملکرد موجود سطح را تغییر می‌دهد.")
+        ui.rtl_label(lrow, "سطح:").pack(side=tk.RIGHT, padx=4)
+
+        test = ttk.LabelFrame(body, text="آزمون نماد")
+        test.pack(fill=tk.X, padx=8, pady=4)
+        ui.rtl_label(test, "هر ۲۵۰ گام یک نماد می‌فرستیم. اگر نماد ۳ باشد، ۸ گام بعد غذا همان‌جایی ظاهر می‌شود که موجود بود؛ "
+                           "اگر نماد ۵ باشد هیچ اتفاقی نمی‌افتد. نقطهٔ حضور شما نامرئی می‌شود تا فقط نماد راهنما باشد.",
+                     style="Hint.TLabel", wraplength=390).pack(fill=tk.X, padx=8, pady=2)
+        trow = ttk.Frame(test)
+        trow.pack(fill=tk.X, padx=6, pady=2)
+        self.v2_test_btn = ttk.Button(trow, text="اجرای آزمون نماد", command=self.gui_v2_toggle_test)
+        self.v2_test_btn.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=2)
+        ui.tip(self.v2_test_btn, "آزمون را شروع یا متوقف می‌کند. برای دیدن نتیجه برنامه را با سرعت بالا اجرا کنید.")
+        tg = self.v2_test_grid = ui.ValueGrid(test)
+        tg.add("state", "وضعیت آزمون")
+        tg.add("trials", "تعداد دورها")
+        tg.add("rate_a", "رسیدن پس از نماد ۳ که پاداش دارد", "درصد دورهایی که موجود به جای غذا رسید.")
+        tg.add("rate_b", "رسیدن پس از نماد ۵ که پاداش ندارد", "اگر این با نماد ۳ فرق کند، موجود نماد را فهمیده است.")
+        tg.frame.pack(fill=tk.X, padx=6, pady=3)
+
+        sym = ttk.LabelFrame(body, text="صداهای خود موجود")
+        sym.pack(fill=tk.X, padx=8, pady=(4, 8))
+        ui.rtl_label(sym, "موجود گاهی خودش یکی از هشت نماد را می‌فرستد. این فهرست می‌گوید چه زمانی و کدام نماد. "
+                          "در ابتدا این صداها تصادفی‌اند و معنایی ندارند؛ اگر بعداً با اتفاق مشخصی هم‌زمان شدند، "
+                          "یعنی شاید دارد چیزی را «می‌گوید».", style="Hint.TLabel", wraplength=390).pack(fill=tk.X, padx=8, pady=2)
+        cols = ("sym", "who", "ago")
+        self.v2_symbol_tree = ttk.Treeview(sym, columns=cols, show="headings", height=6)
+        for col, head, width in (("sym", "نماد", 70), ("who", "فرستنده", 90), ("ago", "چند گام پیش", 110)):
+            self.v2_symbol_tree.heading(col, text=head)
+            self.v2_symbol_tree.column(col, width=width, anchor="center")
+        self.v2_symbol_tree.pack(fill=tk.X, padx=8, pady=4)
+        self.v2_path_label = ui.rtl_label(sym, "", style="Hint.TLabel", wraplength=390)
+        self.v2_path_label.pack(fill=tk.X, padx=8, pady=(0, 6))
+        parent.add(sf, text="موجود اصلی")
         self._v2_chart_key = None
 
     # ------------------------------------------------------------ actions
     def _v2(self):
-        return getattr(self.engine, "v2", None) if getattr(self.engine, "v2_mode", False) else None
+        eng = self.engines.get("v2")
+        return getattr(eng, "v2", None) if eng is not None else None
 
     def gui_new_v2_world(self):
-        try:
-            world = self.multiverse.create_world(name="ARTIM v2", config_overrides={"evolution_mode": "v2"}, activate=True)
-        except ImportError:
-            self.status_message = "برای v2 باید numpy نصب باشد: pip install numpy"
-            self.update_stats()
-            return
-        self.engine = world.engine
-        self.god.engine = self.engine
-        self.selected_org_id = None
-        self.status_message = "جهان v2 با بذر %s ساخته شد" % self.engine.seed
-        self.update_canvas()
-        self.update_stats()
-        self.gui_refresh_worlds()
+        self.new_world("v2")
 
     def gui_v2_feed(self):
         if self._v2():
             self._v2().world.feed()
+            self.status_message = "به او غذا و نوازش دادید."
             self.update_stats()
 
     def gui_v2_punish(self):
         if self._v2():
             self._v2().world.punish()
+            self.status_message = "او را تنبیه کردید."
             self.update_stats()
 
     def gui_v2_symbol(self, k):
         if self._v2():
             self._v2().world.send_symbol(k)
-            self.status_message = "نماد %d فرستاده شد" % k
+            self.status_message = "نماد %d فرستاده شد." % k
             self.update_stats()
 
     def gui_v2_set_level(self):
@@ -82,6 +173,7 @@ class V2Panel:
             name = self.v2_level_combo.get()
             level = LEVEL_NAMES.index(name) if name in LEVEL_NAMES else 0
             self._v2().set_level(level)
+            self.status_message = "سطح جهان روی %d تنظیم شد." % level
             self.update_canvas()
             self.update_stats()
 
@@ -89,6 +181,46 @@ class V2Panel:
         if self._v2():
             self._v2().world.clear_presence()
             self.update_canvas()
+
+    def gui_v2_toggle_presence(self):
+        if self._v2():
+            self._v2().world.cfg["v2_presence_visible"] = bool(self.v2_presence_var.get())
+            self.update_canvas()
+
+    def gui_v2_toggle_test(self):
+        r = self._v2()
+        if r is None:
+            return
+        if getattr(self, "_v2_test", None) is not None:
+            self._stop_v2_test()
+            return
+        from core.v2_symbol_test import SymbolGroundingTest
+
+        self._v2_saved_presence = bool(r.world.cfg.get("v2_presence_visible", True))
+        r.world.cfg["v2_presence_visible"] = False
+        self.v2_presence_var.set(False)
+        self._v2_test = SymbolGroundingTest(r.world, rewarded=3, decoy=5, period=250, delay=8)
+        self.v2_test_btn.config(text="توقف آزمون نماد")
+        self.status_message = "آزمون نماد شروع شد؛ برنامه را اجرا کنید."
+
+    def _stop_v2_test(self):
+        r = self._v2()
+        self._v2_test_last = self._v2_test.summary() if self._v2_test is not None else None
+        self._v2_test = None
+        if r is not None:
+            r.world.cfg["v2_presence_visible"] = getattr(self, "_v2_saved_presence", True)
+            self.v2_presence_var.set(r.world.cfg["v2_presence_visible"])
+        self.v2_test_btn.config(text="اجرای آزمون نماد")
+        self.status_message = "آزمون نماد متوقف شد."
+
+    def v2_advance(self, n):
+        """Run ``n`` ticks (feeding the scripted test when it is on)."""
+        eng = self.engines["v2"]
+        test = getattr(self, "_v2_test", None)
+        for _ in range(n):
+            if test is not None:
+                test.before_step(eng.v2.tick)
+            eng.step()
 
     def _v2_cell(self):
         _ws, _hs, view_w, view_h = self._canvas_scale()
@@ -99,84 +231,159 @@ class V2Panel:
         cell = self._v2_cell()
         w = self._v2().world
         w.set_presence(int(event.x / cell), int(event.y / cell))
-        self.status_message = "حضور شما در (%d, %d)" % w.presence
+        self.status_message = "نقطهٔ حضور شما در خانهٔ %d از %d گذاشته شد." % (w.presence[0] + 1, w.presence[1] + 1)
         self.update_canvas()
         self.update_stats()
 
     # ------------------------------------------------------------- render
     def _draw_v2_world(self):
-        import math
-
         c = self.canvas
         c.delete("all")
         w = self._v2().world
         n = w.size
         cell = self._v2_cell()
-        bg = "#2c3e50" if w.is_night() else "#fdfefe"
+        bg = ui.C_NIGHT if w.is_night() else "#fdfefe"
         c.create_rectangle(0, 0, n * cell, n * cell, fill=bg, outline="")
-        if w.storm():
-            c.create_rectangle(0, 0, n * cell, 6, fill="#5d6d7e", outline="")
         for i, v in enumerate(w.cells):
             if v:
                 x, y = i % n, i // n
                 c.create_rectangle(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, fill=V2_CELL_COLORS.get(v, "#555"), outline="")
+        if w.storm():
+            c.create_rectangle(0, 0, n * cell, 6, fill="#5d6d7e", outline="")
         for p in w.predators:
             x, y = p
-            c.create_polygon(x * cell + cell / 2, y * cell, (x + 1) * cell, (y + 1) * cell, x * cell, (y + 1) * cell, fill="#c0392b", outline="black")
+            c.create_polygon(x * cell + cell / 2, y * cell, (x + 1) * cell, (y + 1) * cell, x * cell, (y + 1) * cell,
+                             fill=ui.C_PREDATOR, outline="black")
         if w.presence:
             x, y = w.presence
-            c.create_oval(x * cell - cell * .4, y * cell - cell * .4, (x + 1.4) * cell, (y + 1.4) * cell, outline="#e91e63", width=3)
+            visible = bool(w.cfg.get("v2_presence_visible", True))
+            c.create_oval(x * cell - cell * .4, y * cell - cell * .4, (x + 1.4) * cell, (y + 1.4) * cell,
+                          outline=ui.C_PRESENCE, width=3, dash=None if visible else (3, 3))
         mx, my = (w.x + 0.5) * cell, (w.y + 0.5) * cell
         for ang, dist, kind in list(w.last_rays or []):
             c.create_line(mx, my, mx + math.cos(ang) * dist * cell, my + math.sin(ang) * dist * cell,
                           fill="#bbbbbb" if kind is None else "#f39c12", dash=(2, 2))
-        c.create_rectangle(w.x * cell, w.y * cell, (w.x + 1) * cell, (w.y + 1) * cell, fill="#3498db", outline="black", width=2)
+        c.create_rectangle(w.x * cell, w.y * cell, (w.x + 1) * cell, (w.y + 1) * cell, fill=ui.C_ORGANISM, outline="black", width=2)
         ang = w.facing * math.pi / 2.0 - math.pi / 2.0
         c.create_line(mx, my, mx + math.cos(ang) * cell, my + math.sin(ang) * cell, fill="black", width=2, arrow=tk.LAST)
         recent = [e for e in w.symbol_log[-3:] if e["who"] == "organism" and w.tick - e["tick"] <= 3]
         for e in recent:
-            c.create_text(mx, my - cell * 1.2, text=str(e["symbol"]), fill="#c0392b", font=("Arial", 12, "bold"))
+            c.create_text(mx, my - cell * 1.2, text=str(e["symbol"]), fill=ui.C_PREDATOR, font=(self.font_family, 12, "bold"))
 
     # -------------------------------------------------------------- stats
+    @staticmethod
+    def v2_learning_assessment(st, ticks, lives):
+        """(headline key, status sentence) in plain Persian; pure function for tests."""
+        pred, base = st["pred_err"], st["base_err"]
+        ratio = pred / base if base > 1e-9 else None
+        if ratio is None or ticks < 3000 or (ratio > 1.05 and ticks < 200000):
+            return ("early", "هنوز در حال یادگیری اول کار است. پیش‌بینی‌اش هنوز از حدس ساده بدتر است و این در شروع کاملاً طبیعی است؛ "
+                             "بگذارید مدتی اجرا شود.")
+        if ratio <= 0.95:
+            return ("better", "پیش‌بینی‌اش از حدس ساده بهتر شده است؛ یعنی دارد جهان را می‌فهمد.")
+        if ratio > 1.05:
+            return ("worse", "پیش‌بینی‌اش هنوز از حدس ساده بدتر است؛ اگر مدت زیادی گذشته، شاید جهان برایش سخت است.")
+        return ("equal", "پیش‌بینی‌اش تقریباً هم‌سطح حدس ساده است؛ هنوز چیز تازه‌ای نفهمیده یا تازه دارد می‌فهمد.")
+
+    @staticmethod
+    def v2_trend(lives):
+        spans = [r["lifespan"] for r in lives]
+        if len(spans) < 12:
+            return "هنوز دادهٔ کافی نیست", None
+        recent = sum(spans[-10:]) / 10.0
+        before = sum(spans[-20:-10]) / max(1, len(spans[-20:-10])) if len(spans) >= 20 else sum(spans[:-10]) / max(1, len(spans[:-10]))
+        if recent > before * 1.15:
+            return "رو به بهبود", "Good.TLabel"
+        if recent < before * 0.85:
+            return "رو به بدتر شدن", "Bad.TLabel"
+        return "تقریباً ثابت", "Warn.TLabel"
+
     def update_v2_panel(self):
-        if not hasattr(self, "lbl_v2"):
-            return
         r = self._v2()
         if r is None:
-            self.lbl_v2.config(text="این جهان v2 نیست. دکمهٔ بالا را بزنید (نیاز به numpy).")
-            self.v2_chart.delete("all")
-            self._v2_chart_key = None
             return
         st = r.stats()
-        mood = "لذت" if st["feeling"] > 0.05 else ("درد" if st["feeling"] < -0.05 else "خنثی")
-        self.lbl_v2.config(text=(
-            "سطح فعلی: %s (بیشترین %d)\nزندگی شمارهٔ %d | سن %d | انرژی %.1f\n"
-            "احساس: %+.3f (%s) | کنجکاوی: %.4f\nخطای پیش‌بینی %.4f / پایه %.4f\n"
-            "عمر ۱۰ زندگی اخیر: %s | طولانی‌ترین: %d | یادگیری: %s"
-        ) % (LEVEL_NAMES[st["level"]], st["max_level"], st["life"], st["age"], st["energy"], st["feeling"], mood,
-             st["curiosity"], st["pred_err"], st["base_err"], "، ".join(map(str, st["last_lifespans"])) or "—",
-             st["longest"], "روشن" if st["learning"] else "خاموش"))
-        key = (len(r.lives), st["life"])
-        if key != self._v2_chart_key:
-            self._v2_chart_key = key
-            self._draw_v2_chart(r.lives[-200:])
-        self.v2_symbol_list.delete(0, tk.END)
-        for e in reversed(r.world.symbol_log[-12:]):
+        w = r.world
+        g = self.v2_grid
+        max_e = float(w.cfg.get("v2_max_energy", 200.0))
+        frac = st["energy"] / max_e
+        near = any(abs(p[0] - w.x) + abs(p[1] - w.y) <= int(w.cfg.get("v2_predator_radius", 5)) for p in w.predators)
+        g.set("energy", "%s از %s" % (ui.num(st["energy"], 0), ui.num(max_e, 0)), bar=st["energy"])
+        if near:
+            g.set("health", "در خطر: شکارچی نزدیک است", "Bad.TLabel")
+        elif frac > 0.5:
+            g.set("health", "خوب", "Good.TLabel")
+        elif frac > 0.2:
+            g.set("health", "متوسط", "Warn.TLabel")
+        else:
+            g.set("health", "ضعیف", "Bad.TLabel")
+        g.set("age", ui.integer(st["age"]))
+        g.set("life", ui.integer(st["life"]))
+        g.set("level", LEVEL_NAMES[st["level"]])
+        g.set("maxlevel", LEVEL_NAMES[st["max_level"]])
+        self.v2_level_hint.config(text="معنی این سطح: " + LEVEL_MEANING[st["level"]])
+        g.set("time", ("شب" if w.is_night() else "روز") + (" و طوفان" if w.storm() else ""))
+        g.set("feeling", ui.num(st["feeling"], 3, signed=True))
+        feeling = st["feeling"]
+        g.set("mood", "لذت" if feeling > 0.05 else ("درد" if feeling < -0.05 else "خنثی"),
+              "Good.TLabel" if feeling > 0.05 else ("Bad.TLabel" if feeling < -0.05 else "Value.TLabel"))
+        lg = self.v2_learn
+        key, sentence = self.v2_learning_assessment(st, r.tick, len(r.lives))
+        words = {"early": ("هنوز در آغاز راه", "Warn.TLabel"), "better": ("بهتر از حدس ساده", "Good.TLabel"),
+                 "worse": ("بدتر از حدس ساده", "Bad.TLabel"), "equal": ("برابر با حدس ساده", "Warn.TLabel")}
+        lg.set("pred", *words[key])
+        lg.set("err", ui.num(st["pred_err"], 4))
+        lg.set("base", ui.num(st["base_err"], 4))
+        trend, style = self.v2_trend(r.lives)
+        lg.set("trend", trend, style or "Value.TLabel")
+        lg.set("curious", ui.num(st["curiosity"], 4))
+        lasts = st["last_lifespans"]
+        lg.set("last", ui.integer(lasts[-1]) if lasts else "—")
+        lg.set("mean10", ui.integer(sum(lasts) / len(lasts)) if lasts else "—")
+        lg.set("best", ui.integer(st["longest"]))
+        self.v2_status_line.config(text=sentence)
+        # scripted symbol test
+        tg = self.v2_test_grid
+        test = getattr(self, "_v2_test", None)
+        summ = test.summary() if test is not None else getattr(self, "_v2_test_last", None)
+        tg.set("state", "در حال اجرا" if test is not None else ("متوقف‌شده" if summ else "اجرا نشده"))
+        if summ:
+            ra, rb = summ[str(summ["rewarded"])], summ[str(summ["decoy"])]
+            tg.set("trials", ui.integer(ra["n"] + rb["n"]))
+            tg.set("rate_a", ui.num(100 * ra["rate"], 0) + "٪" if ra["n"] else "—")
+            tg.set("rate_b", ui.num(100 * rb["rate"], 0) + "٪" if rb["n"] else "—")
+        else:
+            for k in ("trials", "rate_a", "rate_b"):
+                tg.set(k, "—")
+        # own symbols
+        tree = self.v2_symbol_tree
+        tree.delete(*tree.get_children())
+        for e in reversed(w.symbol_log[-14:]):
             who = "شما" if e["who"] == "human" else "موجود"
-            self.v2_symbol_list.insert(tk.END, "t%d %s: نماد %d" % (e["tick"], who, e["symbol"]))
+            tree.insert("", tk.END, values=(ui.LRM + str(e["symbol"]), who, ui.integer(max(0, w.tick - e["tick"]))))
+        from core import brain_io
 
-    def _draw_v2_chart(self, lives):
-        ch = self.v2_chart
-        ch.delete("all")
-        if not lives:
+        self.v2_path_label.config(text="پوشهٔ ذخیرهٔ مغزها: " + ui.LRM + brain_io.default_brain_dir(create=False) + ui.LRM)
+
+    # ------------------------------------------------------------- charts
+    def update_v2_charts(self, force=False):
+        r = self._v2()
+        if r is None:
             return
-        w, h = 350.0, 130.0
-        step = w / max(1, len(lives) - 1)
-        for key, color in (("lifespan", "#2980b9"), ("curiosity", "#c0392b"), ("pred_err", "#27ae60")):
-            vals = [float(r.get(key, 0.0) or 0.0) for r in lives]
-            top = max(vals) or 1.0
-            pts = []
-            for i, v in enumerate(vals):
-                pts.extend((i * step, h - 4 - (h - 8) * v / top))
-            if len(pts) >= 4:
-                ch.create_line(*pts, fill=color)
+        key = ("v2", len(r.lives), r.life)
+        if key == self._chart_key and not force:
+            return
+        self._chart_key = key
+        lives = r.lives[-400:]
+        spans = [float(x["lifespan"]) for x in lives]
+        ui.draw_chart(self.chart1, "عمر هر زندگی", [
+            ("عمر", "#2980b9", ui.downsample(spans), None),
+            ("میانگین ۱۰ تای اخیر", "#c0392b", ui.downsample(ui.moving_average(spans)), None),
+        ], "شمارهٔ زندگی (از چپ: قدیمی‌تر)", "عمر (گام)", family=self.font_family)
+        pred = [float(x.get("pred_err", 0.0)) for x in lives]
+        base = [float(x.get("base_err", 0.0)) for x in lives]
+        top = max(pred + base + [1e-6])
+        ui.draw_chart(self.chart2, "یادگیری در طول زمان: خطای پیش‌بینی", [
+            ("موجود", "#27ae60", ui.downsample(pred), None),
+            ("حدس ساده", "#7f8c8d", ui.downsample(base), (4, 3)),
+        ], "شمارهٔ زندگی", "خطا؛ کمتر یعنی بهتر", y_max=ui.nice_max(top), family=self.font_family)
