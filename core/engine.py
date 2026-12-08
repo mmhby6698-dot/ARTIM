@@ -56,7 +56,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
         self.laws = WorldLaws(config_path)
         # v0.11: an open-evolution world gets a fresh random seed unless one is
         # given explicitly or fixed in config (``open_seed``). It is recorded.
-        if str(self.config.get("evolution_mode", "classic")).lower() in ("open", "single_learner"):
+        if str(self.config.get("evolution_mode", "classic")).lower() in ("open", "single_learner", "v2"):
             seed = resolve_open_seed(self.config, seed)
         self.seed = seed
         self.rng = random.Random(seed)
@@ -121,6 +121,13 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
         self._init_open_evolution()
         # v0.17: single_learner mode (the one mode with a reward; see docs)
         self._init_single_learner()
+        # v2.0: ARTIM v2 (numpy brain, curriculum world); numpy is imported lazily
+        self.v2_mode = str(self.config.get("evolution_mode", "classic")).lower() == "v2"
+        self.v2 = None
+        if self.v2_mode:
+            self.evolution_mode = "v2"
+            self.open_mode = False
+            self.species_floor = 0
 
         self.initialize_world()
 
@@ -386,6 +393,11 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
             self.env.ecology.seed(self.env, self._int_config("initial_resources", 40))
         else:
             self.env.spawn_resources(count=self._int_config("initial_resources", 40))
+        if getattr(self, "v2_mode", False):
+            from core.v2_runner import V2Runner  # lazy: needs numpy
+
+            self.v2 = V2Runner(self.config, seed=self.seed)
+            return
         if getattr(self, "single_mode", False):
             self._sl_initialize()
             return
@@ -488,6 +500,11 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
 
     # ------------------------------------------------------------------ tick
     def step(self):
+        if getattr(self, "v2_mode", False):
+            self.tick_count += 1
+            self.v2.step()
+            self.last_step_seconds = self.v2.last_step_seconds
+            return None
         if getattr(self, "single_mode", False):
             return self._sl_step()
         started = time.perf_counter()
@@ -1001,6 +1018,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
         state.update(self.open_to_dict())
         if getattr(self, "single_mode", False):
             state["single_learner"] = self.sl_to_dict()
+        if getattr(self, "v2_mode", False) and self.v2 is not None:
+            state["v2"] = self.v2.to_dict()
         signals = getattr(self.env, "signals", None)
         if signals is not None:
             state["signals"] = signals.to_dict()
@@ -1075,6 +1094,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin, SingleLearnerMixin):
             self.elite_restorations = 0
         self.champions_from_dict(data)
         self.open_from_dict(data)
+        if isinstance(data.get("v2"), dict) and getattr(self, "v2_mode", False) and self.v2 is not None:
+            self.v2.load(data["v2"])
         if isinstance(data.get("single_learner"), dict) and getattr(self, "single_mode", False):
             self.sl_from_dict(data["single_learner"])
 
