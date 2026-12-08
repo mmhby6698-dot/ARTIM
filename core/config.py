@@ -35,7 +35,7 @@ DEFAULT_CONFIG = {
     # foraging 23.7 -> 166 energy/lifetime). Self-adaptive mutation and the hall
     # of fame are opt-in: they showed no measurable benefit in the benchmark.
     # v0.10 champions / rebirth / colours
-    # mode: "v2" (default, ARTIM v2 single learner) | "single_learner" (v0.17)
+    # mode: "v2" (the only mode: ARTIM v2 single learner)
     "evolution_mode": "v2",
     "open_seed": None,
     # v0.16.1 physical fission (open mode): brain gate off by default
@@ -90,17 +90,7 @@ DEFAULT_CONFIG = {
     "ecology_background_spawn": 1,
     "ecology_background_interval": 10,
     "ecology_decay_interval": 20,
-    "ecology_decay_amount": 1,
-    # v0.17 single_learner mode (the ONE mode with a reward signal)
-    "sl_overrides": {"world_width": 200, "world_height": 200, "initial_resources": 1200, "resource_ecology": True, "storm_duration": 60, "ecology_patch_count": 56,
-                     "ecology_background_spawn": 4, "max_connections": 20000, "max_components": 512,
-                     "rich_world": True},
-    "sl_learning": True,
-    "sl_lr": 0.005,
-    "sl_mutation_rate": 0.3,
-    "sl_death_reward": -5.0,
-    "sl_reward_scale": 10.0,
-    "sl_start_energy": 150.0,
+    "ecology_decay_amount": 1
 }
 
 

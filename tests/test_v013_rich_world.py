@@ -78,7 +78,7 @@ class RichWorldEngineTests(unittest.TestCase):
 
     def test_toxic_food_costs_energy(self):
         engine = make()
-        organism = engine.organisms[0]
+        organism = engine.spawn_organism(5, 5)
         engine.env.resources.clear()
         engine.env.resource_kinds.clear()
         engine.env.add_resource((organism.x, organism.y), 20, kind="toxic")
@@ -90,7 +90,7 @@ class RichWorldEngineTests(unittest.TestCase):
 
     def test_hazard_drains_energy(self):
         engine = make(hazard_drain=5.0)
-        organism = engine.organisms[0]
+        organism = engine.spawn_organism(5, 5)
         # force a hazard cell under the organism (seeded maps may lack one)
         engine.env.terrain[organism.y][organism.x] = TERRAIN_HAZARD
         engine.env.resources.pop((organism.x, organism.y), None)

@@ -31,22 +31,11 @@ class GentleWorldTests(unittest.TestCase):
         toxic = eng.env.resource_table["toxic"]["weight"]
         self.assertLessEqual(toxic, 0.06)
 
-    def test_reseed_energy_knob(self):
-        eng = make_open(seed=8, open_reseed_energy=130)
-        for org in eng.organisms:
-            org.energy = 0
-            org.alive = False
-        eng.step()
-        alive = [o for o in eng.organisms if o.alive]
-        self.assertTrue(alive)
-        self.assertTrue(all(o.energy >= 129 for o in alive))
-
-
 class EdgePhysicsTests(unittest.TestCase):
     def test_clamp_keeps_positions_inside_on_all_edges_and_corners(self):
         eng = make_open(seed=9, rich_world=False)
         W, H = eng.env.width, eng.env.height
-        org = eng.organisms[0]
+        org = eng.spawn_organism(5, 5)
         cases = [
             ((0, 0), (-1, 0)), ((0, 0), (0, -1)), ((0, 0), (-1, -1)),
             ((W - 1, 0), (1, 0)), ((W - 1, 0), (0, -1)), ((W - 1, 0), (1, -1)),

@@ -10,14 +10,17 @@ from core.engine import SimulationEngine
 from core.version import __version__
 from god_mode import ui_common as ui
 from god_mode.help_text import HELP_SECTIONS
-from god_mode.sl_panel import SL_LEGEND, SingleLearnerPanel
 from god_mode.v2_panel import V2_LEGEND, V2Panel
 
 LOGGER = logging.getLogger(__name__)
 MAX_CONSECUTIVE_LOOP_ERRORS = 5
 # speed level -> (ticks per frame, milliseconds between frames)
-SPEEDS = {1: (1, 200), 2: (1, 60), 3: (3, 30), 4: (10, 30), 5: (40, 30), 6: (150, 30)}
-MODES = ("v2", "single_learner")
+# speed level -> (ticks per frame, milliseconds between frames)
+SPEEDS = {1: (1, 200), 2: (1, 60), 3: (3, 30), 4: (10, 30), 5: (40, 30), 6: (400, 10)}
+# At the fastest level the map/panels are redrawn at most this often (seconds), so the
+# simulation itself gets (almost) all the time and can train overnight.
+FAST_REDRAW_SECONDS = 0.2
+MODES = ("v2",)
 
 
 def wrapped_ring_centers(cx, cy, radius, width, height, wraps):
@@ -41,7 +44,7 @@ def wrapped_ring_centers(cx, cy, radius, width, height, wraps):
     return centres
 
 
-class ArtimGUI(SingleLearnerPanel, V2Panel):
+class ArtimGUI(V2Panel):
     def __init__(self, root):
         self.root = root
         self.root.title(ui.APP_TITLE)
@@ -156,7 +159,6 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
         side.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
         self.sidebar = side
         self._build_v2_tab(side)
-        self._build_sl_tab(side)
         self._build_help_tab(side)
         side.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
@@ -164,9 +166,9 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         charts = ttk.Frame(left)
         charts.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
-        self.chart2 = tk.Canvas(charts, width=330, height=180, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
+        self.chart2 = tk.Canvas(charts, width=330, height=120, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
         self.chart2.pack(side=tk.LEFT, padx=(0, 4))
-        self.chart1 = tk.Canvas(charts, width=330, height=180, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
+        self.chart1 = tk.Canvas(charts, width=330, height=120, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
         self.chart1.pack(side=tk.RIGHT, padx=(4, 0))
         self.legend_frame = ttk.LabelFrame(left, text="راهنمای رنگ‌ها و شکل‌ها")
         self.legend_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
@@ -174,8 +176,87 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
         map_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.canvas_width, self.canvas_height = 600, 300
         self.canvas = tk.Canvas(map_frame, width=self.canvas_width, height=self.canvas_height, bg="white")
-        self.canvas.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-        self.canvas.bind("<Button-1>", self.on_canvas_click)
+        self._build_map_toolbar(map_frame)
+        self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=4, pady=4)
+        self.canvas.bind("<ButtonPress-1>", self.on_map_press)
+        self.canvas.bind("<ButtonRelease-1>", self.on_map_release)
+        for btn in (2, 3):
+            self.canvas.bind("<ButtonPress-%d>" % btn, self.on_pan_press)
+            self.canvas.bind("<B%d-Motion>" % btn, self.on_pan_motion)
+            self.canvas.bind("<ButtonRelease-%d>" % btn, self.on_pan_release)
+        self.canvas.bind("<MouseWheel>", self.on_map_wheel)
+        self.canvas.bind("<Button-4>", lambda e: self.on_map_wheel(e, 1))
+        self.canvas.bind("<Button-5>", lambda e: self.on_map_wheel(e, -1))
+        self.canvas.bind("<Configure>", lambda e: self.update_canvas())
+
+    def _build_map_toolbar(self, map_frame):
+        from god_mode.map_camera import MapCamera
+
+        self.camera = MapCamera()
+        bar = ttk.Frame(map_frame)
+        bar.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(4, 0))
+        b = ttk.Button(bar, text="＋", width=3, command=lambda: self.map_zoom(1.25))
+        b.pack(side=tk.RIGHT, padx=2)
+        ui.tip(b, "بزرگ‌نمایی نقشه. با چرخ ماوس هم می‌شود؛ بزرگ‌نمایی به سمت نشانگر ماوس است.")
+        b = ttk.Button(bar, text="－", width=3, command=lambda: self.map_zoom(0.8))
+        b.pack(side=tk.RIGHT, padx=2)
+        ui.tip(b, "کوچک‌نمایی نقشه تا دیدن کل جهان.")
+        self.lbl_zoom = ttk.Label(bar, text="", style="Value.TLabel")
+        self.lbl_zoom.pack(side=tk.RIGHT, padx=(10, 4))
+        ttk.Label(bar, text="بزرگ‌نمایی:", style="Hint.TLabel").pack(side=tk.RIGHT)
+        b = ttk.Button(bar, text="کل جهان", command=self.map_fit)
+        b.pack(side=tk.RIGHT, padx=6)
+        ui.tip(b, "کل جهان را در نقشه نشان می‌دهد.")
+        self.follow_var = tk.BooleanVar(value=True)
+        cb = ttk.Checkbutton(bar, text="دنبال کردن موجود", variable=self.follow_var, command=self.map_toggle_follow)
+        cb.pack(side=tk.RIGHT, padx=6)
+        ui.tip(cb, "اگر روشن باشد نقشه همیشه موجود را وسط نگه می‌دارد. کشیدن نقشه با دکمهٔ راست یا وسط ماوس آن را خاموش می‌کند.")
+        ui.rtl_label(bar, "کلیک چپ: گذاشتن نقطهٔ حضور شما  |  کشیدن با دکمهٔ راست یا وسط: جابه‌جایی نقشه",
+                     style="Hint.TLabel", wraplength=520).pack(side=tk.LEFT, padx=4)
+
+    # ------------------------------------------------------------ map view
+    def map_zoom(self, factor, sx=None, sy=None):
+        self.camera.zoom_at(factor, sx, sy)
+        self.update_canvas()
+
+    def map_fit(self):
+        self.camera.fit_world()
+        self.follow_var.set(False)
+        self.update_canvas()
+
+    def map_toggle_follow(self):
+        self.camera.follow = bool(self.follow_var.get())
+        self.update_canvas()
+
+    def on_map_wheel(self, event, direction=None):
+        if direction is None:
+            direction = 1 if getattr(event, "delta", 0) > 0 else -1
+        self.map_zoom(1.2 if direction > 0 else 1 / 1.2, event.x, event.y)
+
+    def on_map_press(self, event):
+        self._press_xy = (event.x, event.y)
+
+    def on_map_release(self, event):
+        start = getattr(self, "_press_xy", None)
+        self._press_xy = None
+        if start is None or abs(event.x - start[0]) + abs(event.y - start[1]) > 6:
+            return
+        self.v2_canvas_click(event)
+
+    def on_pan_press(self, event):
+        self._pan_xy = (event.x, event.y)
+
+    def on_pan_motion(self, event):
+        last = getattr(self, "_pan_xy", None)
+        if last is None:
+            return
+        self._pan_xy = (event.x, event.y)
+        self.camera.pan_pixels(event.x - last[0], event.y - last[1])
+        self.follow_var.set(False)
+        self.update_canvas()
+
+    def on_pan_release(self, _event):
+        self._pan_xy = None
 
     def _build_help_tab(self, parent):
         frame = ttk.Frame(parent)
@@ -195,7 +276,7 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
         self.help_text = text
 
     def show_help(self):
-        self.sidebar.select(2)
+        self.sidebar.select(1)
 
     def _on_tab_changed(self, _event=None):
         index = self.sidebar.index(self.sidebar.select())
@@ -219,7 +300,7 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
     def _rebuild_legend(self):
         for child in self.legend_frame.winfo_children():
             child.destroy()
-        items = V2_LEGEND if self.mode == "v2" else SL_LEGEND
+        items = V2_LEGEND
         per_row = 4
         for start in range(0, len(items), per_row):
             row = ttk.Frame(self.legend_frame)
@@ -246,11 +327,7 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
         self.is_running = False
 
     def _advance(self, n):
-        if self.mode == "v2":
-            self.v2_advance(n)
-        else:
-            for _ in range(n):
-                self.engine.step()
+        self.v2_advance(n)
 
     def step_simulation(self):
         self._advance(1)
@@ -267,10 +344,11 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
             return
         try:
             self._advance(getattr(self, "ticks_per_frame", 1))
-            self.update_canvas()
             self.loop_errors = 0
             self.status_message = ""
-            self.update_stats()
+            if ArtimGUI._should_redraw(self):
+                self.update_canvas()
+                self.update_stats()
         except Exception as exc:  # noqa: BLE001 - keep the UI alive, report the error
             self.loop_errors = getattr(self, "loop_errors", 0) + 1
             LOGGER.exception("simulation tick failed (%d in a row)", self.loop_errors)
@@ -284,6 +362,18 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
                 LOGGER.exception("could not refresh the panels after a tick error")
         if self.is_running:
             self.root.after(self.tick_delay, self.loop_simulation)
+
+    def _should_redraw(self):
+        """At the fastest speed, redraw the map and panels at most ~5 times per second."""
+        speed = getattr(self, "speed", None)
+        if speed is None or speed.get() < 6:
+            self._last_redraw = time.time()
+            return True
+        now = time.time()
+        if now - getattr(self, "_last_redraw", 0.0) >= FAST_REDRAW_SECONDS:
+            self._last_redraw = now
+            return True
+        return False
 
     # ------------------------------------------------------------- render
     def _canvas_scale(self):
@@ -300,28 +390,16 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
             return
         self._drawing_canvas = True
         try:
-            if self.mode == "v2" and self._v2() is not None:
+            if self._v2() is not None:
                 self._draw_v2_world()
-            elif self.mode == "single_learner":
-                self._draw_single_world()
         finally:
             self._drawing_canvas = False
-
-    def on_canvas_click(self, event):
-        if self.mode == "v2" and self._v2() is not None:
-            return self.v2_canvas_click(event)
-        if self.mode == "single_learner":
-            return self.sl_canvas_click(event)
 
     def update_stats(self):
         self.lbl_tick.config(text=ui.integer(self.engine.tick_count))
         self.lbl_message.config(text=self.status_message or ("در حال اجرا" if self.is_running else "متوقف؛ دکمهٔ شروع را بزنید."))
-        if self.mode == "v2":
-            self.update_v2_panel()
-            self.update_v2_charts()
-        else:
-            self.update_sl_panel()
-            self.update_sl_charts()
+        self.update_v2_panel()
+        self.update_v2_charts()
 
     # -------------------------------------------------------------- brains
     def _brain_dir(self):
@@ -332,52 +410,29 @@ class ArtimGUI(SingleLearnerPanel, V2Panel):
     def gui_save_brain(self):
         from core import brain_io
 
-        if self.mode == "v2":
-            runner = self._v2()
-            initial = os.path.basename(brain_io.new_manual_path(runner.world.level, self._brain_dir()))
-            path = filedialog.asksaveasfilename(title="ذخیرهٔ مغز", initialdir=self._brain_dir(), initialfile=initial,
-                                                defaultextension=".npz", filetypes=[("مغز ARTIM", "*.npz")])
-            if not path:
-                return
-            try:
-                runner.save_brain(path)
-            except Exception as exc:  # noqa: BLE001
-                messagebox.showerror("ذخیره نشد", "مغز ذخیره نشد: %s" % exc)
-                return
-            self.status_message = "مغز ذخیره شد: " + ui.LRM + path + ui.LRM
-        else:
-            path = filedialog.asksaveasfilename(title="ذخیرهٔ حالت یادگیرنده", initialdir=self._brain_dir(),
-                                                initialfile="artim_learner_%s.json" % time.strftime("%Y%m%d_%H%M%S"),
-                                                defaultextension=".json", filetypes=[("حالت یادگیرنده", "*.json")])
-            if not path:
-                return
-            if self.engine.save_snapshot(path):
-                self.status_message = "حالت یادگیرنده ذخیره شد: " + ui.LRM + path + ui.LRM
-            else:
-                messagebox.showerror("ذخیره نشد", "ذخیره انجام نشد.")
+        runner = self._v2()
+        if runner is None:
+            return
+        initial = os.path.basename(brain_io.new_manual_path(runner.world.level, self._brain_dir()))
+        path = filedialog.asksaveasfilename(title="ذخیرهٔ مغز", initialdir=self._brain_dir(), initialfile=initial,
+                                            defaultextension=".npz", filetypes=[("مغز ARTIM", "*.npz")])
+        if not path:
+            return
+        try:
+            runner.save_brain(path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("ذخیره نشد", "مغز ذخیره نشد: %s" % exc)
+            return
+        self.status_message = "مغز ذخیره شد: " + ui.LRM + path + ui.LRM
         self.update_stats()
 
     def gui_load_brain(self):
-        if self.mode == "v2":
-            path = filedialog.askopenfilename(title="بارگذاری مغز", initialdir=self._brain_dir(),
-                                              filetypes=[("مغز ARTIM", "*.npz"), ("همهٔ فایل‌ها", "*.*")])
-            if path:
-                self.load_brain_file(path)
-        else:
-            path = filedialog.askopenfilename(title="بارگذاری حالت یادگیرنده", initialdir=self._brain_dir(),
-                                              filetypes=[("حالت یادگیرنده", "*.json"), ("همهٔ فایل‌ها", "*.*")])
-            if path:
-                if self.engine.load_snapshot(path):
-                    self.status_message = "حالت یادگیرنده بارگذاری شد."
-                else:
-                    messagebox.showerror("بارگذاری نشد", "فایل خوانده نشد؛ جهان فعلی دست‌نخورده ماند.")
-                self.update_canvas()
-                self.update_stats()
+        path = filedialog.askopenfilename(title="بارگذاری مغز", initialdir=self._brain_dir(),
+                                          filetypes=[("مغز ARTIM", "*.npz"), ("همهٔ فایل‌ها", "*.*")])
+        if path:
+            self.load_brain_file(path)
 
     def gui_load_trained_brain(self):
-        if self.mode != "v2":
-            messagebox.showinfo("مغز آموزش‌دیده", "مغز آموزش‌دیده فقط برای موجود نسخهٔ ۲ همراه برنامه است.")
-            return
         from core import brain_io
         from core.paths import resolve_path
 

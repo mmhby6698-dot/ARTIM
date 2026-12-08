@@ -30,6 +30,8 @@ V2_LEGEND = (
     ("dot", ui.C_SEED, "دانه"),
     ("square", ui.C_PLANT, "گیاه در حال رشد"),
     ("ring", ui.C_PRESENCE, "نقطهٔ حضور شما"),
+    ("square", "#d9f0cf", "زمین حاصلخیز، جای رویش غذا"),
+    ("square", "#f6dcd2", "زمین خشک و خطرناک"),
     ("square", ui.C_NIGHT, "زمینهٔ تیره یعنی شب"),
 )
 
@@ -222,53 +224,173 @@ class V2Panel:
                 test.before_step(eng.v2.tick)
             eng.step()
 
-    def _v2_cell(self):
-        _ws, _hs, view_w, view_h = self._canvas_scale()
-        n = self._v2().world.size
-        return min(view_w, view_h) / float(n)
-
     def v2_canvas_click(self, event):
-        cell = self._v2_cell()
+        cam = self.camera
         w = self._v2().world
-        w.set_presence(int(event.x / cell), int(event.y / cell))
+        x, y = cam.screen_to_world(event.x, event.y)
+        w.set_presence(int(x), int(y))
         self.status_message = "نقطهٔ حضور شما در خانهٔ %d از %d گذاشته شد." % (w.presence[0] + 1, w.presence[1] + 1)
         self.update_canvas()
         self.update_stats()
 
     # ------------------------------------------------------------- render
+    def _terrain(self, w):
+        """Visual-only ground tint: fertile around food patches, a few dry/danger patches.
+
+        It is derived from the patch positions with its own generator, so the
+        simulation's random stream is untouched and nothing changes in physics.
+        """
+        import random as _random
+
+        key = (id(w), w.size, tuple(map(tuple, w.patches)))
+        if getattr(self, "_terrain_key", None) == key:
+            return self._terrain_map
+        n = w.size
+        terr = bytearray(n * n)
+        rng = _random.Random(12345 + n)
+        fertile_r = max(3.0, n * 0.11)
+        for px, py in w.patches:
+            r = int(fertile_r) + 1
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    if dx * dx + dy * dy <= fertile_r * fertile_r:
+                        terr[((py + dy) % n) * n + ((px + dx) % n)] = 1
+        danger_r = max(3.0, n * 0.07)
+        for _ in range(max(3, len(w.patches) // 2)):
+            px, py = rng.randrange(n), rng.randrange(n)
+            r = int(danger_r) + 1
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    if dx * dx + dy * dy <= danger_r * danger_r:
+                        terr[((py + dy) % n) * n + ((px + dx) % n)] = 2
+        self._terrain_key = key
+        self._terrain_map = terr
+        return terr
+
+    def _item(self, key, kind, coords, **opts):
+        """Create a canvas item once and afterwards only move/recolour it."""
+        c = self.canvas
+        pool = self._map_pool
+        item = pool.get(key)
+        if item is None:
+            item = getattr(c, "create_" + kind)(*coords, **opts)
+            pool[key] = item
+        else:
+            c.coords(item, *coords)
+            if opts:
+                c.itemconfigure(item, **opts)
+        self._map_used.add(key)
+        return item
+
     def _draw_v2_world(self):
         c = self.canvas
-        c.delete("all")
         w = self._v2().world
         n = w.size
-        cell = self._v2_cell()
-        bg = ui.C_NIGHT if w.is_night() else "#fdfefe"
-        c.create_rectangle(0, 0, n * cell, n * cell, fill=bg, outline="")
-        for i, v in enumerate(w.cells):
-            if v:
-                x, y = i % n, i // n
-                c.create_rectangle(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, fill=V2_CELL_COLORS.get(v, "#555"), outline="")
-        if w.storm():
-            c.create_rectangle(0, 0, n * cell, 6, fill="#5d6d7e", outline="")
-        for p in w.predators:
-            x, y = p
-            c.create_polygon(x * cell + cell / 2, y * cell, (x + 1) * cell, (y + 1) * cell, x * cell, (y + 1) * cell,
-                             fill=ui.C_PREDATOR, outline="black")
+        cam = self.camera
+        if cam.n != n:
+            cam.n = n
+        vw, vh = c.winfo_width(), c.winfo_height()
+        if vw <= 1:
+            vw, vh = self.canvas_width, self.canvas_height
+        cam.set_viewport(vw, vh)
+        if cam.follow:
+            cam.center_on(w.x, w.y)
+        if not hasattr(self, "_map_pool"):
+            self._map_pool = {}
+            self._map_used = set()
+        self._map_used = set()
+        s = cam.scale
+        night = w.is_night()
+        if night:
+            bg, fertile, danger, grid = "#1f2a36", "#243d33", "#3b2a2c", "#2b3846"
+        else:
+            bg, fertile, danger, grid = "#f6f4ea", "#d9f0cf", "#f6dcd2", "#e6e2d3"
+        self._item(("bg",), "rectangle", (0, 0, vw, vh), fill=bg, outline="")
+
+        terr = self._terrain(w)
+        half_x, half_y = cam.visible_cells()
+        base_x = int(math.floor(cam.cx))
+        base_y = int(math.floor(cam.cy))
+        rx = int(math.ceil(half_x)) + 1
+        ry = int(math.ceil(half_y)) + 1
+        rx = min(rx, n // 2 + 1)
+        ry = min(ry, n // 2 + 1)
+        cells = w.cells
+        show_grid = s >= 9
+        outline = grid if show_grid else ""
+        seen = set()
+        for oy in range(-ry, ry + 1):
+            wy = (base_y + oy) % n
+            for ox in range(-rx, rx + 1):
+                wx = (base_x + ox) % n
+                if (wx, wy) in seen:
+                    continue
+                seen.add((wx, wy))
+                x0, y0 = cam.world_to_screen(wx, wy)
+                x1, y1 = x0 + s, y0 + s
+                if x1 < 0 or y1 < 0 or x0 > vw or y0 > vh:
+                    continue
+                t = terr[wy * n + wx]
+                if t or show_grid:
+                    self._item(("g", wx, wy), "rectangle", (x0, y0, x1, y1),
+                               fill=(fertile if t == 1 else danger if t == 2 else bg), outline=outline)
+        # objects
+        pad = s * 0.12
+        for wy in range(n):
+            row = wy * n
+            for wx in range(n):
+                v = cells[row + wx]
+                if not v:
+                    continue
+                x0, y0 = cam.world_to_screen(wx, wy)
+                if x0 + s < 0 or y0 + s < 0 or x0 > vw or y0 > vh:
+                    continue
+                col = V2_CELL_COLORS.get(v, "#555")
+                if v in (1, 2):  # food / toxic: circle
+                    self._item(("o", wx, wy), "oval", (x0 + pad, y0 + pad, x0 + s - pad, y0 + s - pad),
+                               fill=col, outline="#1b1b1b" if s >= 8 else col)
+                elif v == 5:  # seed: small dot
+                    m = s * 0.3
+                    self._item(("o", wx, wy), "oval", (x0 + m, y0 + m, x0 + s - m, y0 + s - m), fill=col, outline="")
+                else:  # stone, wood, plant: square
+                    self._item(("o", wx, wy), "rectangle", (x0 + pad / 2, y0 + pad / 2, x0 + s - pad / 2, y0 + s - pad / 2),
+                               fill=col, outline="#1b1b1b" if s >= 8 else col)
+        for i, p in enumerate(w.predators):
+            x0, y0 = cam.world_to_screen(p[0], p[1])
+            self._item(("p", i), "polygon", (x0 + s / 2, y0 + pad, x0 + s - pad, y0 + s - pad, x0 + pad, y0 + s - pad),
+                       fill=ui.C_PREDATOR, outline="black")
         if w.presence:
-            x, y = w.presence
+            x0, y0 = cam.world_to_screen(w.presence[0], w.presence[1])
             visible = bool(w.cfg.get("v2_presence_visible", True))
-            c.create_oval(x * cell - cell * .4, y * cell - cell * .4, (x + 1.4) * cell, (y + 1.4) * cell,
-                          outline=ui.C_PRESENCE, width=3, dash=None if visible else (3, 3))
-        mx, my = (w.x + 0.5) * cell, (w.y + 0.5) * cell
-        for ang, dist, kind in list(w.last_rays or []):
-            c.create_line(mx, my, mx + math.cos(ang) * dist * cell, my + math.sin(ang) * dist * cell,
-                          fill="#bbbbbb" if kind is None else "#f39c12", dash=(2, 2))
-        c.create_rectangle(w.x * cell, w.y * cell, (w.x + 1) * cell, (w.y + 1) * cell, fill=ui.C_ORGANISM, outline="black", width=2)
+            m = s * 0.35
+            self._item(("presence",), "oval", (x0 - m, y0 - m, x0 + s + m, y0 + s + m),
+                       outline=ui.C_PRESENCE, width=3, dash="" if visible else (3, 3))
+        # organism + eye rays
+        mx, my = cam.world_to_screen(w.x + 0.5, w.y + 0.5)
+        for i, (ang, dist, kind) in enumerate(list(w.last_rays or [])):
+            self._item(("ray", i), "line", (mx, my, mx + math.cos(ang) * dist * s, my + math.sin(ang) * dist * s),
+                       fill="#9aa5ad" if kind is None else "#f39c12", dash=(2, 2))
+        x0, y0 = cam.world_to_screen(w.x, w.y)
+        self._item(("org",), "rectangle", (x0, y0, x0 + s, y0 + s), fill=ui.C_ORGANISM, outline="black",
+                   width=2 if s >= 6 else 1)
         ang = w.facing * math.pi / 2.0 - math.pi / 2.0
-        c.create_line(mx, my, mx + math.cos(ang) * cell, my + math.sin(ang) * cell, fill="black", width=2, arrow=tk.LAST)
+        self._item(("arrow",), "line", (mx, my, mx + math.cos(ang) * s * 1.1, my + math.sin(ang) * s * 1.1),
+                   fill="black", width=2, arrow=tk.LAST)
         recent = [e for e in w.symbol_log[-3:] if e["who"] == "organism" and w.tick - e["tick"] <= 3]
-        for e in recent:
-            c.create_text(mx, my - cell * 1.2, text=str(e["symbol"]), fill=ui.C_PREDATOR, font=(self.font_family, 12, "bold"))
+        for i, e in enumerate(recent):
+            self._item(("sym", i), "text", (mx, my - s * 1.2), text=str(e["symbol"]), fill=ui.C_PREDATOR,
+                       font=(self.font_family, 12, "bold"))
+        if w.storm():
+            self._item(("storm",), "rectangle", (0, 0, vw, 6), fill="#5d6d7e", outline="")
+        # drop items that are no longer visible
+        for key in list(self._map_pool):
+            if key not in self._map_used:
+                c.delete(self._map_pool.pop(key))
+        c.tag_raise(self._map_pool.get(("org",))) if ("org",) in self._map_pool else None
+        if hasattr(self, "lbl_zoom"):
+            self.lbl_zoom.config(text=ui.LRM + "%d%%" % cam.percent() + ui.LRM)
+            if self.follow_var.get() != cam.follow:
+                self.follow_var.set(cam.follow)
 
     # -------------------------------------------------------------- stats
     @staticmethod

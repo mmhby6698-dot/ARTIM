@@ -68,24 +68,6 @@
   "ecology_background_interval": 10,
   "ecology_decay_interval": 20,
   "ecology_decay_amount": 1,
-  "sl_overrides": {
-    "world_width": 200,
-    "world_height": 200,
-    "initial_resources": 1200,
-    "resource_ecology": true,
-    "storm_duration": 60,
-    "ecology_patch_count": 56,
-    "ecology_background_spawn": 4,
-    "max_connections": 20000,
-    "max_components": 512,
-    "rich_world": true
-  },
-  "sl_learning": true,
-  "sl_lr": 0.005,
-  "sl_mutation_rate": 0.3,
-  "sl_death_reward": -5.0,
-  "sl_reward_scale": 10.0,
-  "sl_start_energy": 150.0,
   "brain_autosave_minutes": 10,
   "brain_autosave_keep": 5
 }
