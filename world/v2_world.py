@@ -38,6 +38,7 @@ V2_WORLD_DEFAULTS: Dict[str, Any] = {
     "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 60,
     # alpha.6 ecology: food never goes extinct, toxic is capped and decays
     "v2_food_min_density": 0.5, "v2_food_background_rate": 0.05, "v2_food_spoil_rate": 0.0,
+    "v2_seed_max_density": 0.03, "v2_seed_decay_rate": 0.001,
     "v2_toxic_decay_rate": 0.002, "v2_toxic_spawn_rate": 0.05, "v2_toxic_cap_factor": 1.0,
     "v2_reward_scale": 10.0, "v2_death_penalty": -1.0, "v2_level": 0,
     # v2.0.0-alpha.2 stricter curriculum (world rule): N consecutive long lives at this level,
@@ -435,8 +436,32 @@ class V2World:
                         if cells[j] == EMPTY:
                             cells[j] = FOOD
                     self._count("plant_grown")
-        if self.level >= 4 and self.tick % int(c["v2_seed_interval"]) == 0:
-            cells[self._random_empty()] = SEED
+        if self.level >= 4:
+            # alpha.6: seeds used to pile up for ever (and _random_empty falls back to ANY cell
+            # when nothing is empty, overwriting food, stones and wood). Now seeds only go on
+            # empty cells, are capped, and slowly disappear if nobody picks them up.
+            seeds = [i for i, v in enumerate(cells) if v == SEED]
+            cap = int(float(c.get("v2_seed_max_density", 0.03)) * n * n)
+            decay = float(c.get("v2_seed_decay_rate", 0.001))
+            if decay > 0 and seeds:
+                kept = []
+                for i in seeds:
+                    if rng.random() < decay:
+                        cells[i] = EMPTY
+                        self._count("seed_decayed")
+                    else:
+                        kept.append(i)
+                seeds = kept
+            if len(seeds) > cap:
+                rng.shuffle(seeds)
+                for i in seeds[cap:]:
+                    cells[i] = EMPTY
+                    self._count("seed_capped")
+                seeds = seeds[:cap]
+            if self.tick % int(c["v2_seed_interval"]) == 0 and len(seeds) < cap:
+                i = self._random_empty()
+                if cells[i] == EMPTY:
+                    cells[i] = SEED
         sheltered = None
         if self.predators:
             radius = int(c["v2_predator_radius"])

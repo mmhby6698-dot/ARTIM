@@ -62,5 +62,21 @@ class EcologyTests(unittest.TestCase):
         self.assertEqual(V2World({}, seed=1).obs_dim(7), 4 * 7 + 27)
 
 
+class SeedTests(unittest.TestCase):
+    def test_level_four_seeds_do_not_flood_the_world_or_erase_food(self):
+        from world.v2_world import SEED
+
+        w = V2World({"v2_level": 4}, seed=9)
+        worst_food = 10 ** 9
+        for t in range(60000):
+            w.energy = 100.0
+            w.step((0, 0, 0))
+            if t > 5000:
+                worst_food = min(worst_food, sum(1 for v in w.cells if v == FOOD))
+        seeds = sum(1 for v in w.cells if v == SEED)
+        self.assertLessEqual(seeds, 0.03 * w.size * w.size + 5)
+        self.assertGreater(worst_food, 20)
+
+
 if __name__ == "__main__":
     unittest.main()
