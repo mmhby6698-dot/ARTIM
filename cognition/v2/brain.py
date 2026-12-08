@@ -22,15 +22,18 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-HEADS = (("move", 4), ("interact", 3), ("symbol", 9))
+# v2.0.0-alpha.2: the symbol choice is factored into "emit or not" (2) and "which" (8),
+# so maximum entropy means 50 % emitting instead of 8/9 (no built-in push to emit).
+HEADS = (("move", 4), ("interact", 3), ("emit", 2), ("symbol", 8))
+EMIT_HEAD = 2
 N_ACT = sum(n for _, n in HEADS)
 
 GENOME_DEFAULTS: Dict[str, Any] = {
     "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 16,
     # v2.0.0-alpha.2 retention (generic plasticity rules, all configurable)
-    "symbol_none_bias": 3.0,        # init only: emitting starts rare, learnable either way
+    "symbol_none_bias": 1.0,        # init only: P(emit) ~0.27 at birth, learnable either way
     "consolidation_rate": 0.0002,   # slow anchor: running mean, then EMA (per update)
-    "consolidation_pull": 0.02,     # fast weights are pulled toward the slow anchor
+    "consolidation_pull": 0.0,      # opt-in pull toward the slow anchor (0.02 hurt the agent, see docs)
     "replay_size": 64, "replay_k": 1, "replay_weight": 0.5,  # critic + world-model replay
     "lr_decay_updates": 50000, "lr_min_frac": 0.25,          # lr schedule
     "entropy_floor": 0.3, "entropy_boost": 5.0,              # keeps policies from collapsing
@@ -98,8 +101,8 @@ class V2Brain:
             # neutral init: zero logits => uniform policy (no built-in preference)
             self.p["W_" + name] = np.zeros((n, H))
             self.p["b_" + name] = np.zeros(n)
-        # v2.0.0-alpha.2: the "none" symbol starts more likely (an initial bias, not a rule)
-        self.p["b_symbol"][0] = float(g.get("symbol_none_bias", 0.0) or 0.0)
+        # v2.0.0-alpha.2: "no symbol" starts more likely (an initial bias, not a rule)
+        self.p["b_emit"][0] = float(g.get("symbol_none_bias", 0.0) or 0.0)
         self.slow = {k: v.copy() for k, v in self.p.items()} if float(g.get("consolidation_rate", 0) or 0) > 0 else None
         self.replay: List[Any] = []
         self.adam_m = {k: np.zeros_like(v) for k, v in self.p.items()}
@@ -140,13 +143,20 @@ class V2Brain:
     def action_vector(actions) -> np.ndarray:
         v = np.zeros(N_ACT)
         off = 0
-        for (name, n), a in zip(HEADS, actions):
-            v[off + int(a)] = 1.0
+        for k, ((name, n), a) in enumerate(zip(HEADS, actions)):
+            if not (name == "symbol" and int(actions[EMIT_HEAD]) == 0):
+                v[off + int(a)] = 1.0
             off += n
         return v
 
+    @staticmethod
+    def world_action(actions) -> tuple:
+        """Encode (move, interact, emit, which) as the world's (move, interact, symbol 0..8)."""
+        move, interact, emit, which = (int(a) for a in actions)
+        return move, interact, (1 + which) if emit else 0
+
     def act(self, x) -> tuple:
-        """Sample (move, interact, symbol) for observation ``x``; learn on the way."""
+        """Sample (move, interact, symbol 0..8) for observation ``x``; learn on the way."""
         x = np.asarray(x, dtype=float)
         if self.buffer and self.buffer[-1]["next_x"] is None:
             self._close_transition(x)
@@ -173,7 +183,7 @@ class V2Brain:
         self._last_x = x
         self.h = h
         self.a_prev = a_vec
-        return tuple(actions)
+        return self.world_action(actions)
 
     def _close_transition(self, next_x) -> None:
         tr = self.buffer[-1]
@@ -245,6 +255,8 @@ class V2Brain:
             h, h_prev = hs[t + 1], hs[t]
             dh = np.zeros(self.H)
             for (name, n), a in zip(HEADS, tr["a"]):
+                if name == "symbol" and tr["a"][EMIT_HEAD] == 0:
+                    continue  # no symbol was sent: the "which" head took no action
                 logits = p["W_" + name].dot(h) + p["b_" + name]
                 pr = _softmax(logits)
                 logp = np.log(pr + 1e-12)

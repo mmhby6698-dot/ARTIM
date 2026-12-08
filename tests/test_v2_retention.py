@@ -9,7 +9,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 if np is not None:
-    from cognition.v2.brain import V2Brain
+    from cognition.v2.brain import N_ACT, V2Brain
     from core.v2_runner import V2Runner
 
 
@@ -25,7 +25,7 @@ def bandit_prob(b, cue_inputs, rng, episodes, learn=True, target=None):
             move = b.act(x)[0]
             b.observe(1.0 if move == want else 0.0, True)
         else:
-            h = b._core(x, np.zeros(b.H), np.zeros(16))
+            h = b._core(x, np.zeros(b.H), np.zeros(N_ACT))
             logits = b.p["W_move"].dot(h) + b.p["b_move"]
             e = np.exp(logits - logits.max())
             probs.append(float(e[want] / e.sum()))
@@ -73,7 +73,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_symbol_none_is_the_default_at_birth(self):
         b = V2Brain(10, seed=1)
-        p = np.exp(b.p["b_symbol"])
+        p = np.exp(b.p["b_emit"])
         self.assertGreater(p[0] / p.sum(), 0.6)
 
     def test_curriculum_ignores_a_short_lucky_streak_and_regresses_on_collapse(self):
