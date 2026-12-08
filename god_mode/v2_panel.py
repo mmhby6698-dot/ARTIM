@@ -52,6 +52,8 @@ class V2Panel:
         g.add("life", "شمارهٔ زندگی", "هر بار که می‌میرد زندگی تازه‌ای شروع می‌شود و یادگیری‌اش می‌ماند.")
         g.add("level", "سطح جهان", "سختی جهان؛ خودکار بالا و پایین می‌شود.")
         g.add("maxlevel", "بالاترین سطحی که رسیده", "بیشترین سختی که تا حالا از پسش برآمده.")
+        g.add("neurons", "تعداد نورون‌ها", "نورون‌های حافظهٔ موجود (و داخل پرانتز، نورون‌های بخش پیش‌بینی جهان). "
+              "وقتی یادگیری‌اش مدتی جلو نرود، خودش چند نورون تازه می‌گیرد؛ حداکثر ۱۲۸.")
         g.add("time", "روز یا شب", "شب‌ها دید موجود ضعیف‌تر است.")
         g.add("feeling", "احساس لحظه‌ای", "عدد مثبت یعنی لذت و منفی یعنی درد.")
         g.add("mood", "حال او", "خلاصهٔ احساس لحظه‌ای.")
@@ -73,6 +75,9 @@ class V2Panel:
         lg.frame.pack(fill=tk.X, padx=6, pady=4)
         self.v2_status_line = ui.rtl_label(learn, "", wraplength=390)
         self.v2_status_line.pack(fill=tk.X, padx=8, pady=(2, 6))
+        self.v2_growth_line = ui.rtl_label(learn, "", style="Hint.TLabel", wraplength=390)
+        self.v2_growth_line.pack(fill=tk.X, padx=8, pady=(0, 6))
+        ui.tip(self.v2_growth_line, "هر بار که مغز رشد کرده: در کدام گام، از چند نورون به چند نورون، و چرا.")
 
         inter = ttk.LabelFrame(body, text="تعامل با موجود")
         inter.pack(fill=tk.X, padx=8, pady=4)
@@ -169,6 +174,30 @@ class V2Panel:
             self._v2().world.send_symbol(k)
             self.status_message = "نماد %d فرستاده شد." % k
             self.update_stats()
+
+    def gui_grow_brain(self):
+        r = self._v2()
+        if r is None:
+            return
+        ev = r.grow_brain(reason="manual")
+        if ev is None:
+            self.status_message = "مغز به سقف اندازه رسیده است و بیشتر رشد نمی‌کند."
+        else:
+            self.status_message = "مغز رشد کرد: از %d به %d نورون. رفتار فعلی‌اش دست نخورد." % (ev["old_hidden"], ev["new_hidden"])
+        self.update_stats()
+
+    @staticmethod
+    def v2_growth_text(events, limit=3):
+        from core.v2_runner import GROWTH_REASONS_FA
+
+        if not events:
+            return "رشد مغز: هنوز رشدی نداشته است."
+        parts = []
+        for e in events[-limit:][::-1]:
+            parts.append("گام %s: از %s به %s نورون (%s)" % (
+                ui.integer(e.get("tick", 0)), ui.integer(e.get("old_hidden", 0)), ui.integer(e.get("new_hidden", 0)),
+                GROWTH_REASONS_FA.get(e.get("reason"), e.get("reason", ""))))
+        return "رشد مغز (%s بار):\n" % ui.integer(len(events)) + "\n".join(parts)
 
     def gui_v2_set_level(self):
         if self._v2():
@@ -443,6 +472,9 @@ class V2Panel:
         g.set("life", ui.integer(st["life"]))
         g.set("level", LEVEL_NAMES[st["level"]])
         g.set("maxlevel", LEVEL_NAMES[st["max_level"]])
+        g.set("neurons", "%s (پیش‌بینی: %s)%s" % (ui.integer(st["hidden"]), ui.integer(st["wm_hidden"]),
+                                                  "، به سقف رسیده" if not r.can_grow() else ""))
+        self.v2_growth_line.config(text=self.v2_growth_text(r.growth_events))
         self.v2_level_hint.config(text="معنی این سطح: " + LEVEL_MEANING[st["level"]])
         g.set("time", ("شب" if w.is_night() else "روز") + (" و طوفان" if w.storm() else ""))
         g.set("feeling", ui.num(st["feeling"], 3, signed=True))

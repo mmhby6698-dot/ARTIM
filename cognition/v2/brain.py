@@ -383,6 +383,92 @@ class V2Brain:
             if b:
                 w += b * (s_ - w)
 
+    # ----------------------------------------------------------- growth
+    def _param_shape(self, name: str, H: int, M: int):
+        D, A = self.obs_dim, N_ACT
+        shapes = {"Wx": (H, D), "Wh": (H, H), "Wa": (H, A), "bh": (H,), "wv": (H,), "bv": (1,),
+                  "Wm1": (M, H + A), "bm1": (M,), "Wm2": (D, M), "bm2": (D,)}
+        for hn, n in HEADS:
+            shapes["W_" + hn] = (n, H)
+            shapes["b_" + hn] = (n,)
+        return shapes[name]
+
+    def _embed(self, name: str, old: np.ndarray, H2: int, M2: int) -> np.ndarray:
+        """Put ``old`` (sized for the current H, M) into a zero array sized for (H2, M2).
+
+        Every axis keeps its old entries at the same index, except the input of
+        ``Wm1`` = [h, action]: the new hidden columns are inserted *between* the
+        old hidden part and the action part."""
+        new = np.zeros(self._param_shape(name, H2, M2))
+        if name == "Wm1":
+            H, M = self.H, self.M
+            new[:M, :H] = old[:, :H]
+            new[:M, H2:] = old[:, H:]
+        else:
+            new[tuple(slice(0, n) for n in old.shape)] = old
+        return new
+
+    def grow(self, k_hidden: int = 8, k_wm: int = 0, init_scale: float = 0.1,
+             seed: Optional[int] = None) -> Dict[str, int]:
+        """Function-preserving growth: add ``k_hidden`` recurrent and ``k_wm`` world-model units.
+
+        New units start *silent*: everything they send out (to the old recurrent
+        units, the policy heads, the critic and the world model) is exactly zero,
+        so every output stays numerically the same for the same inputs and state.
+        Only their incoming weights are small random numbers, so they carry a
+        signal that gradient descent can start to use. No behaviour is added.
+        Adam moments, the slow (consolidation) copy, the recurrent state and the
+        replay memory are resized consistently."""
+        k_hidden, k_wm = max(0, int(k_hidden)), max(0, int(k_wm))
+        if not (k_hidden or k_wm):
+            return {"hidden": self.H, "wm_hidden": self.M}
+        H, M, D, A = self.H, self.M, self.obs_dim, N_ACT
+        H2, M2 = H + k_hidden, M + k_wm
+        # own generator: the action-sampling stream (self.rng) is not consumed
+        rs = np.random.RandomState(seed if seed is not None else (self.updates * 7919 + H * 131 + M * 17 + 1) % (2 ** 31))
+        sc = float(init_scale)
+        newp = {k: self._embed(k, v, H2, M2) for k, v in self.p.items()}
+        if k_hidden:  # incoming weights of the new recurrent units (rows H..H2)
+            newp["Wx"][H:, :] = rs.randn(k_hidden, D) * (sc / math.sqrt(D))
+            newp["Wh"][H:, :] = rs.randn(k_hidden, H2) * (sc * 0.9 / math.sqrt(H2))
+            newp["Wa"][H:, :] = rs.randn(k_hidden, A) * (sc * 0.1)
+        if k_wm:      # incoming weights of the new world-model units (rows M..M2)
+            newp["Wm1"][M:, :] = rs.randn(k_wm, H2 + A) * (sc / math.sqrt(H2 + A))
+        # mask of brand-new entries (1 = new) for the optimiser / slow copy
+        fresh = {k: self._embed(k, np.ones_like(v), H2, M2) == 0 for k, v in self.p.items()}
+        new_m = {k: self._embed(k, v, H2, M2) for k, v in self.adam_m.items()}
+        new_v = {}
+        for k, v in self.adam_v.items():
+            nv = self._embed(k, v, H2, M2)
+            if v.size:  # new entries get the layer's typical second moment, so their first steps are not oversized
+                nv[fresh[k]] = float(np.mean(v))
+            new_v[k] = nv
+        if self.slow is not None:
+            new_slow = {}
+            for k, v in self.slow.items():
+                ns = self._embed(k, v, H2, M2)
+                ns[fresh[k]] = newp[k][fresh[k]]  # the anchor starts at the new weights (no pull)
+                new_slow[k] = ns
+            self.slow = new_slow
+        self.p, self.adam_m, self.adam_v = newp, new_m, new_v
+        self.H, self.M = H2, M2
+        self.genome["hidden"], self.genome["wm_hidden"] = H2, M2
+        pad = np.zeros(k_hidden)
+        self.h = np.concatenate((self.h, pad))
+        self.win_h0 = np.concatenate((self.win_h0, pad))
+        self.replay = [(win, np.concatenate((np.asarray(h0, dtype=float), pad)), boot) for win, h0, boot in self.replay]
+        return {"hidden": H2, "wm_hidden": M2}
+
+    def outputs(self, x, h=None, a_prev=None) -> Dict[str, Any]:
+        """Pure forward pass (no sampling, no learning): new state, head probabilities, value."""
+        h = self.h if h is None else h
+        a_prev = self.a_prev if a_prev is None else a_prev
+        h2 = self._core(np.asarray(x, dtype=float), h, a_prev)
+        out: Dict[str, Any] = {"h": h2, "value": float(self.p["wv"].dot(h2) + self.p["bv"][0])}
+        for name, _n in HEADS:
+            out[name] = _softmax(self.p["W_" + name].dot(h2) + self.p["b_" + name])
+        return out
+
     # --------------------------------------------------------- persist
     def to_dict(self) -> Dict[str, Any]:
         return {"genome": dict(self.genome), "obs_dim": self.obs_dim, "learning": self.learning,

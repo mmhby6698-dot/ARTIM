@@ -116,6 +116,8 @@ def build_header(runner) -> Dict[str, Any]:
         "stats": {"age": int(w.age), "lives": int(runner.life), "ticks": int(runner.tick),
                   "updates": int(b.updates), "best_life": max((int(r.get("lifespan", 0)) for r in lives), default=int(w.age))},
         "optional": {"slow_weights": b.slow is not None, "optimizer": True},
+        # alpha.7: history of brain growth (optional; older files simply have none)
+        "growth": {"events": list(getattr(runner, "growth_events", []))[-200:]},
     }
 
 
@@ -335,6 +337,9 @@ def load_into_runner(runner, path: str, restore_level: bool = True) -> BrainLoad
     except Exception as exc:  # noqa: BLE001 - never leave the runner half-changed
         raise BrainFileError("ساخت مغز از این فایل ممکن نشد؛ مغز فعلی دست‌نخورده ماند. (%s)" % type(exc).__name__)
     runner.brain = brain
+    runner.growth_events = [dict(e) for e in ((header.get("growth") or {}).get("events") or []) if isinstance(e, dict)]
+    runner.last_growth_tick = runner.tick  # the minimum gap counts from the load
+    runner._reset_growth_window()
     cur = header.get("curriculum") or {}
     if restore_level:
         level = int(cur.get("level", runner.world.level) or 0)
