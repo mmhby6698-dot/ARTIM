@@ -8,6 +8,33 @@ from god_mode.controller import GodController
 from multiverse.manager import MultiverseManager
 from security.sandbox import SecuritySandbox
 
+
+def wrapped_ring_centers(cx, cy, radius, width, height, wraps):
+    """Centres to draw a ring of ``radius`` cells at (cx, cy) on a torus.
+
+    On a torus a ring that crosses an edge re-appears on the opposite side, so
+    extra copies shifted by +-width / +-height are returned (the canvas clips
+    whatever falls outside). Bounded worlds return only the original centre.
+    """
+    centres = [(cx, cy)]
+    if not wraps:
+        return centres
+    xs = [0]
+    ys = [0]
+    if cx - radius < 0:
+        xs.append(width)
+    if cx + radius > width:
+        xs.append(-width)
+    if cy - radius < 0:
+        ys.append(height)
+    if cy + radius > height:
+        ys.append(-height)
+    for ox in xs:
+        for oy in ys:
+            if ox or oy:
+                centres.append((cx + ox, cy + oy))
+    return centres
+
 LOGGER = logging.getLogger(__name__)
 MAX_CONSECUTIVE_LOOP_ERRORS = 5
 
@@ -23,7 +50,7 @@ _ARCH_COLORS = {
 class BazoShoGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s (۰.۸ + لایه ۰.۷)" % __version__)
+        self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s" % __version__)
         self.root.geometry("1180x760")
 
         self.multiverse = MultiverseManager()
@@ -39,6 +66,9 @@ class BazoShoGUI:
         self.selected_org_id = None
         self.status_message = ""
         self.loop_errors = 0
+        self.show_terrain = tk.BooleanVar(value=True)
+        self.show_hazards = tk.BooleanVar(value=True)
+        self.show_resource_kinds = tk.BooleanVar(value=True)
 
         self._setup_ui()
         self.update_canvas()
@@ -60,6 +90,10 @@ class BazoShoGUI:
         ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
         ttk.Button(ctrl_frame, text="ذخیره جهان", command=self.gui_save).pack(side=tk.LEFT, padx=5, pady=5)
         ttk.Button(ctrl_frame, text="بارگذاری جهان", command=self.gui_load).pack(side=tk.LEFT, padx=5, pady=5)
+        ttk.Separator(ctrl_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
+        ttk.Checkbutton(ctrl_frame, text="زمین", variable=self.show_terrain, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(ctrl_frame, text="خطر", variable=self.show_hazards, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(ctrl_frame, text="انواع غذا", variable=self.show_resource_kinds, command=self.update_canvas).pack(side=tk.LEFT, padx=2)
 
         body_frame = ttk.Frame(self.root)
         body_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=5)
@@ -148,6 +182,60 @@ class BazoShoGUI:
         ttk.Button(tab_species, text="نمایش شجره موجود انتخاب‌شده", command=self.gui_show_genealogy).pack(fill=tk.X, padx=10, pady=3)
         ttk.Button(tab_species, text="نمایش تغییرات هر نسل", command=self.gui_generation_changes).pack(fill=tk.X, padx=10, pady=3)
 
+        # v0.10: champion species, rebirth, colours
+        tab_champion = ttk.Frame(sidebar)
+        sidebar.add(tab_champion, text="گونهٔ برتر")
+        self.lbl_champion = ttk.Label(tab_champion, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_champion.pack(anchor=tk.W, padx=10, pady=(10, 4))
+        ttk.Button(tab_champion, text="ذخیرهٔ گونهٔ برتر", command=self.gui_save_champion).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Label(tab_champion, text="گونه‌های برتر ذخیره‌شده:").pack(anchor=tk.W, padx=10, pady=(8, 2))
+        self.champion_listbox = tk.Listbox(tab_champion, height=8)
+        self.champion_listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.saved_champions = []
+        ttk.Button(tab_champion, text="انتخاب به‌عنوان بذر نسل بعد", command=self.gui_select_champion_seed).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_champion, text="شروع نسل جدید از گونهٔ برتر", command=self.gui_rebirth).pack(fill=tk.X, padx=10, pady=3)
+        ttk.Button(tab_champion, text="به‌روزرسانی فهرست", command=self.gui_refresh_champions).pack(fill=tk.X, padx=10, pady=3)
+        self.gui_refresh_champions()
+
+        # v0.11: open-ended evolution (single founder, no goal)
+        tab_open = ttk.Frame(sidebar)
+        sidebar.add(tab_open, text="تکامل آزاد")
+        ttk.Button(tab_open, text="شروع جهان تازهٔ تکامل آزاد", command=self.gui_new_open_world).pack(fill=tk.X, padx=10, pady=(10, 3))
+        self.lbl_open = ttk.Label(tab_open, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_open.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Label(tab_open, text="نمودار هر دوره: آبی = بیشترین عمر، نارنجی = اندازهٔ مغز (اتصال‌ها)", font=("Arial", 8)).pack(anchor=tk.W, padx=10)
+        self.open_chart = tk.Canvas(tab_open, width=350, height=190, bg="white", highlightthickness=1, highlightbackground="#bbbbbb")
+        self.open_chart.pack(padx=10, pady=4)
+        self.lbl_open_tree = ttk.Label(tab_open, text="", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_open_tree.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Button(tab_open, text="خروجی CSV آمار دوره‌ها", command=self.gui_export_open_csv).pack(fill=tk.X, padx=10, pady=3)
+        self._open_chart_key = None
+
+        # v0.12: human ↔ organism communication channel (physics only)
+        tab_comm = ttk.Frame(sidebar)
+        sidebar.add(tab_comm, text="ارتباط")
+        ttk.Label(
+            tab_comm,
+            text="پالس عددی به جهان بفرستید و سیگنال‌های موجودات را ببینید.\n"
+                 "هیچ پاداشی برای ارتباط وجود ندارد — فقط فیزیک.",
+            font=("Arial", 8), justify=tk.LEFT, wraplength=350,
+        ).pack(anchor=tk.W, padx=10, pady=(10, 4))
+        row = ttk.Frame(tab_comm)
+        row.pack(fill=tk.X, padx=10, pady=2)
+        ttk.Label(row, text="مقدار پالس (−۱ تا ۱):").pack(side=tk.LEFT)
+        self.comm_value = tk.StringVar(value="1.0")
+        ttk.Entry(row, textvariable=self.comm_value, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(tab_comm, text="ارسال پالس سراسری (همه می‌شنوند)", command=self.gui_send_broadcast).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_comm, text="ارسال پالس نزدیک موجود انتخاب‌شده", command=self.gui_send_near_selected).pack(fill=tk.X, padx=10, pady=2)
+        ttk.Button(tab_comm, text="انتخاب موجود با کلیک بعدی روی نقشه", command=self.gui_arm_select_organism).pack(fill=tk.X, padx=10, pady=2)
+        self.lbl_comm_focus = ttk.Label(tab_comm, text="موجود متمرکز: —", font=("Arial", 9), justify=tk.LEFT, wraplength=350)
+        self.lbl_comm_focus.pack(anchor=tk.W, padx=10, pady=4)
+        ttk.Label(tab_comm, text="سیگنال‌های اخیر (موجود / انسان):").pack(anchor=tk.W, padx=10, pady=(6, 2))
+        self.comm_log = tk.Listbox(tab_comm, height=10)
+        self.comm_log.pack(fill=tk.BOTH, expand=True, padx=10, pady=2)
+        ttk.Button(tab_comm, text="به‌روزرسانی فهرست سیگنال‌ها", command=self.gui_refresh_comm_log).pack(fill=tk.X, padx=10, pady=3)
+        self._select_on_click = False
+
         # v0.8: independent parallel worlds
         tab_worlds = ttk.Frame(sidebar)
         sidebar.add(tab_worlds, text="جهان‌های موازی")
@@ -223,17 +311,88 @@ class BazoShoGUI:
 
     # ----------------------------------------------------------------- render
     def _arch_color(self, organism):
+        # v0.10: colour by species (stable, distinct), not by architecture type.
+        engine = self.engine
+        if hasattr(engine, "species_color"):
+            return engine.species_color(organism.species_signature)
         return _ARCH_COLORS.get(organism.arch_type, "#555555")
 
-    def update_canvas(self):
-        self.canvas.delete("all")
-        w_scale = self.canvas_width / self.engine.env.width
-        h_scale = self.canvas_height / self.engine.env.height
 
-        for pos in self.engine.env.resources:
+    def _canvas_scale(self):
+        """Pixels per world cell, based on the *actual* canvas widget size.
+
+        The canvas is packed with expand=True, so its real size differs from the
+        requested 660x580. Drawing with the requested size pushed the right and
+        bottom edges (and any organism standing there) outside the visible area
+        on smaller windows.
+        """
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        if width <= 1:
+            width = self.canvas_width
+        if height <= 1:
+            height = self.canvas_height
+        return width / float(self.engine.env.width), height / float(self.engine.env.height), width, height
+
+    def update_canvas(self):
+        if getattr(self, "_drawing_canvas", False):
+            return
+        self._drawing_canvas = True
+        try:
+            self._draw_world()
+        finally:
+            self._drawing_canvas = False
+
+    def _draw_world(self):
+        self.canvas.delete("all")
+        w_scale, h_scale, view_w, view_h = self._canvas_scale()
+        env = self.engine.env
+
+        # v0.13 terrain / hazard overlay
+        if getattr(env, "rich_world", False) and env.terrain and self.show_terrain.get():
+            colors = {0: "#f7f7f7", 1: "#d5f5e3", 2: "#f5e6d3", 3: "#fadbd8"}
+            show_hazard = self.show_hazards.get()
+            for y, row in enumerate(env.terrain):
+                for x, code in enumerate(row):
+                    if code == 0:
+                        continue
+                    if code == 3 and not show_hazard:
+                        continue
+                    self.canvas.create_rectangle(
+                        x * w_scale, y * h_scale, (x + 1) * w_scale, (y + 1) * h_scale,
+                        fill=colors.get(code, "#eeeeee"), outline="",
+                    )
+        if getattr(env, "rich_world", False) and getattr(env, "storm_active", lambda: False)():
+            self.canvas.create_rectangle(0, 0, view_w, 8, fill="#5d6d7e", outline="")
+
+        for pos in env.resources:
             x1 = pos[0] * w_scale
             y1 = pos[1] * h_scale
-            self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill="green", outline="")
+            fill = "green"
+            if self.show_resource_kinds.get():
+                kind = env.resource_kind_at(pos) if hasattr(env, "resource_kind_at") else "food"
+                fill = {"food": "#27ae60", "rich": "#f1c40f", "toxic": "#8e44ad"}.get(kind, "green")
+            self.canvas.create_oval(x1, y1, x1 + w_scale * 0.8, y1 + h_scale * 0.8, fill=fill, outline="")
+
+        signals = getattr(self.engine.env, "signals", None)
+        if signals is not None:
+            for pulse in list(signals.pulses):
+                if pulse.get("x") is None or pulse.get("y") is None:
+                    continue
+                px = pulse["x"] * w_scale
+                py = pulse["y"] * h_scale
+                color = pulse.get("color") or ("#c0392b" if str(pulse.get("kind", "")).startswith("human") else "#7f8c8d")
+                self.canvas.create_oval(px, py, px + w_scale * 0.7, py + h_scale * 0.7, outline=color, width=2)
+                # v0.16: hearing range ring; on a torus it wraps across edges
+                radius = float(getattr(signals, "sense_radius", 0.0) or 0.0)
+                if radius > 0:
+                    cx, cy = pulse["x"] + 0.5, pulse["y"] + 0.5
+                    for rx, ry in wrapped_ring_centers(cx, cy, radius, env.width, env.height, env.topology.wraps):
+                        self.canvas.create_oval(
+                            (rx - radius) * w_scale, (ry - radius) * h_scale,
+                            (rx + radius) * w_scale, (ry + radius) * h_scale,
+                            outline=color, dash=(2, 3), tags=("signal_ring",),
+                        )
 
         for organism in self.engine.organisms:
             if not organism.alive:
@@ -241,6 +400,8 @@ class BazoShoGUI:
             x1 = organism.x * w_scale
             y1 = organism.y * h_scale
             outline = "black" if organism.energy > 50 else "red"
+            if organism.id == self.selected_org_id:
+                outline = "#e67e22"
             self.canvas.create_rectangle(
                 x1,
                 y1,
@@ -248,6 +409,7 @@ class BazoShoGUI:
                 y1 + h_scale * 0.9,
                 fill=self._arch_color(organism),
                 outline=outline,
+                width=2 if organism.id == self.selected_org_id else 1,
             )
 
     def update_stats(self):
@@ -255,6 +417,7 @@ class BazoShoGUI:
         dead_count = len(self.engine.dead_organisms)
         resource_total = sum(self.engine.env.resources.values())
         populations = self.engine.population_by_arch()
+        evolution = self.engine.evolution_stats() if hasattr(self.engine, "evolution_stats") else {}
         population_text = "، ".join("%s=%d" % (name, count) for name, count in sorted(populations.items())) or "—"
 
         text = (
@@ -266,6 +429,8 @@ class BazoShoGUI:
             "گونه‌های زنده: %d | شاخص تنوع: %s\n"
             "خطاهای ثبت‌شده: %d\n"
             "زمان آخرین تیک: %.2f ms\n"
+            "تکامل: انواع معماری زنده %d | بیشترین نسل %s | میانگین نرخ جهش %s\n"
+            "دوره (Era): %d | گونهٔ برتر: %s | بذر نسل بعد: %s\n"
             "نسخه: %s (تکامل و ترکیب معماری‌ها)%s"
         ) % (
             self.engine.tick_count,
@@ -277,10 +442,27 @@ class BazoShoGUI:
             self.engine.diversity_index(),
             len(self.engine.error_log),
             self.engine.last_step_seconds * 1000.0,
+            len(populations),
+            evolution.get("max_generation", 0),
+            "—" if evolution.get("mean_mutation_rate") is None else "%.3f" % evolution["mean_mutation_rate"],
+            getattr(self.engine, "era", 1),
+            self._champion_text(getattr(self.engine, "best_ever", None)),
+            self._champion_text(getattr(self.engine, "active_champion", None)),
             __version__,
             ("\nوضعیت: %s" % self.status_message) if self.status_message else "",
         )
+        if getattr(self.engine, "open_mode", False):
+            text += "\nتکامل آزاد | بذر (seed): %s | بیشترین عمر تاکنون: %s" % (
+                self.engine.seed, (self.engine.open_best_ever or {}).get("lifespan", "—"))
+        if getattr(self.engine.env, "rich_world", False):
+            text += "\nجهان پیشرفته: %s | فاز روز: %.2f%s" % (
+                "شب" if self.engine.env.is_night() else "روز",
+                self.engine.env.day_phase(),
+                " | طوفان" if self.engine.env.storm_active() else "",
+            )
         self.lbl_stats.config(text=text)
+        self.update_open_panel()
+        self.update_comm_panel()
 
         self.org_listbox.delete(0, tk.END)
         alive = [organism for organism in self.engine.organisms if organism.alive]
@@ -293,12 +475,215 @@ class BazoShoGUI:
         if self.selected_org_id is not None and all(organism.id != self.selected_org_id for organism in alive):
             self.selected_org_id = None
 
+    # ------------------------------------------------------- open evolution
+    def update_open_panel(self):
+        engine = self.engine
+        if not hasattr(self, "lbl_open"):
+            return
+        if not getattr(engine, "open_mode", False):
+            self.lbl_open.config(text="این جهان در حالت کلاسیک است. برای تکامل آزاد دکمهٔ بالا را بزنید.")
+            self.lbl_open_tree.config(text="")
+            self.open_chart.delete("all")
+            self._open_chart_key = None
+            return
+        current = engine.open_current_era_stats()
+        done = engine.open_era_stats
+        best_ever = engine.open_best_ever or {}
+        living = [o for o in engine.organisms if o.alive]
+        mean_conn = sum(o.cognition.connection_count() for o in living) / len(living) if living else 0.0
+        mem = engine.open_memory_stats() if hasattr(engine, "open_memory_stats") else {}
+        obs = engine.open_observation_stats() if hasattr(engine, "open_observation_stats") else {}
+        self.lbl_open.config(text=(
+            "حالت: تکامل آزاد | بذر تصادفی (seed): %s\n"
+            "دوره (Era): %d | تیک‌های این دوره: %d | زنده: %d | تولدها: %d\n"
+            "بیشترین عمر این دوره: %d | میانگین عمر این دوره: %s\n"
+            "بیشترین عمر تاکنون: %s | بیشترین نسل: %d\n"
+            "اندازهٔ مغز (میانگین زنده‌ها): %.1f اتصال | دوره‌های پایان‌یافته: %d\n"
+            "حافظهٔ کوتاه‌مدت (مشاهده): میانگین اسلات %.2f | با حافظه: %s | فعالیت %.3f | نوشتن %.3f\n"
+            "—— مشاهده (بدون اثر روی انتخاب) ——\n"
+            "خطای پیش‌بینی میانگین: %.3f | اثر: %s | علامت: %s | هل: %s | اشتراک: %s | آموزش: %s\n"
+            "سیگنال‌ها: %s (نرخ %.3f) | گونه‌های زنده: %s | ردپا روی زمین: %s\n"
+            "جهان: %s | زمان روی لبه‌های سابق: %s%% (پایه %s%%) | تنوع گونه H=%s e^H=%s\n"
+            "حافظه: خواندن %s / نوشتن %s | خطای پیش‌بینی ÷ پایهٔ ساده: %s | پاسخ به سیگنال r=%s"
+        ) % (
+            engine.seed, current["era"], current["duration"], len(living), current["births"],
+            current["max_lifespan"], current["mean_lifespan"], best_ever.get("lifespan", "—"),
+            current["max_generation"], mean_conn, len(done),
+            float(mem.get("mean_stm_size", 0.0)), int(mem.get("with_stm", 0)),
+            float(mem.get("mean_stm_activity", 0.0)), float(mem.get("mean_stm_write", 0.0)),
+            float(obs.get("mean_pred_err", 0.0)),
+            int(obs.get("emit_count", 0)), int(obs.get("mark_count", 0)),
+            int(obs.get("push_count", 0)), int(obs.get("share_count", 0)), int(obs.get("teach_count", 0)),
+            int(obs.get("emit_count", 0)), float(obs.get("signal_rate", 0.0)),
+            int(obs.get("species_alive", 0)), int(obs.get("trace_marks", 0)),
+            {"torus": "چنبره (بدون لبه)", "bounded": "بسته", "reflective": "بازتابی"}.get(
+                obs.get("topology", ""), obs.get("topology", "—")),
+            obs.get("edge_time_pct", "—"), obs.get("edge_baseline_pct", "—"),
+            obs.get("species_H", "—"), obs.get("species_eH", "—"),
+            obs.get("stm_reads", 0), obs.get("stm_writes", 0),
+            obs.get("pred_vs_baseline", "—"), obs.get("signal_response_r", "—"),
+        ))
+        tree = engine.open_species_tree_summary()
+        self.lbl_open_tree.config(text=(
+            "درخت گونه‌ها: ریشه = %s (نیای %s)\n"
+            "همهٔ گونه‌ها از همین یک نیا: %d گونه، %d گونهٔ نوادگان، عمیق‌ترین شاخه %d | گونه‌های زنده: %d"
+        ) % (", ".join(tree["roots"]) or "—", tree["root_id"] or "—", tree["species_total"],
+             tree["descended"], tree["max_depth"], len(tree["alive_species"])))
+        key = (id(engine), len(done))
+        if key != self._open_chart_key:
+            self._open_chart_key = key
+            self.draw_open_chart(done)
+
+    def draw_open_chart(self, rows):
+        chart = self.open_chart
+        chart.delete("all")
+        width, height, pad = 350, 190, 24
+        chart.create_line(pad, height - pad, width - 6, height - pad, fill="#888888")
+        chart.create_line(pad, 6, pad, height - pad, fill="#888888")
+        rows = list(rows)[-200:]
+        if len(rows) < 2:
+            chart.create_text(width // 2, height // 2, text="پس از چند دوره نمودار رسم می‌شود", fill="#777777")
+            return
+        series = [
+            ([float(r.get("max_lifespan", 0)) for r in rows], "#1f5fd0"),
+            ([float(r.get("best_connections", 0)) for r in rows], "#e67e22"),
+        ]
+        span_x = (width - pad - 10) / float(len(rows) - 1)
+        for values, color in series:
+            top = max(values) or 1.0
+            points = []
+            for index, value in enumerate(values):
+                points += [pad + index * span_x, height - pad - (value / top) * (height - pad - 12)]
+            chart.create_line(*points, fill=color, width=2)
+            chart.create_text(width - 8, 10 if color == "#1f5fd0" else 22, anchor=tk.NE, fill=color,
+                              text="max %d" % max(values))
+        chart.create_text(pad, height - 8, anchor=tk.W, text="دوره %s" % rows[0].get("era"), fill="#555555")
+        chart.create_text(width - 8, height - 8, anchor=tk.E, text="دوره %s" % rows[-1].get("era"), fill="#555555")
+
+    def gui_new_open_world(self):
+        world = self.multiverse.create_world(
+            name="تکامل آزاد", config_overrides={"evolution_mode": "open"}, activate=True,
+        )
+        self.engine = world.engine
+        self.god.engine = self.engine
+        self.selected_org_id = None
+        self.status_message = "جهان تکامل آزاد با بذر %s ساخته شد" % self.engine.seed
+        self.update_canvas()
+        self.update_stats()
+        self.gui_refresh_worlds()
+
+    def gui_export_open_csv(self):
+        if not getattr(self.engine, "open_mode", False):
+            messagebox.showwarning("توجه", "جهان فعال در حالت تکامل آزاد نیست.")
+            return
+        try:
+            path = self.engine.export_open_era_csv()
+        except OSError as exc:
+            messagebox.showerror("خطا", "ذخیرهٔ CSV ممکن نشد: %s" % exc)
+            return
+        messagebox.showinfo("ذخیره شد", "آمار دوره‌ها در این فایل ذخیره شد:\n%s" % path)
+
+    # -------------------------------------------------------------- selection
+    
+    # ------------------------------------------------------- communication
+    def _parse_comm_value(self):
+        try:
+            value = float(self.comm_value.get())
+        except (TypeError, ValueError, AttributeError):
+            value = 0.0
+        return max(-1.0, min(1.0, value))
+
+    def gui_arm_select_organism(self):
+        self._select_on_click = True
+        self.status_message = "روی نقشه کلیک کنید تا موجود انتخاب شود"
+        self.update_stats()
+
+    def gui_send_broadcast(self):
+        value = self._parse_comm_value()
+        pulse = self.engine.inject_human_stimulus(value, broadcast=True)
+        self.status_message = "پالس سراسری %.2f ارسال شد (تا تیک %s)" % (value, pulse.get("expires"))
+        self.update_comm_panel()
+        self.update_stats()
+
+    def gui_send_near_selected(self):
+        organism = self._selected_org()
+        if organism is None:
+            messagebox.showwarning("توجه", "ابتدا یک موجود را از فهرست یا با کلیک انتخاب کنید.")
+            return
+        value = self._parse_comm_value()
+        pulse = self.engine.inject_human_stimulus(value, x=organism.x, y=organism.y)
+        self.status_message = "پالس %.2f کنار موجود %s ارسال شد (تا تیک %s)" % (value, organism.id, pulse.get("expires"))
+        self.update_comm_panel()
+        self.update_canvas()
+        self.update_stats()
+
+    def gui_refresh_comm_log(self):
+        self.update_comm_panel()
+
+    def update_comm_panel(self):
+        if not hasattr(self, "comm_log"):
+            return
+        engine = self.engine
+        focus = self._selected_org()
+        if focus is None:
+            self.lbl_comm_focus.config(text="موجود متمرکز: — (از فهرست موجودات یا دکمهٔ انتخاب)")
+        else:
+            # one sense pass for the readout (does not advance the world)
+            engine._publish_social_state()
+            sensors = focus._sense(engine.env)
+            stm = focus.cognition.stm_stats() if hasattr(focus.cognition, "stm_stats") else {}
+            pred = focus.cognition.prediction_stats() if hasattr(focus.cognition, "prediction_stats") else {}
+            self.lbl_comm_focus.config(text=(
+                "موجود متمرکز: %s | گونه: %s | انرژی: %.1f | سن: %s\n"
+                "همسایه‌ها: %s | نزدیک‌ترین: فاصله %s\n"
+                "سیگنال محلی: مقدار %.2f شدت %.2f | پالس انسان: %.2f (سراسری %.2f)\n"
+                "حافظهٔ کوتاه‌مدت: %s اسلات | فعالیت %.3f | نوشتن %.3f | decay %.2f\n"
+                "پیش‌بینی: خطا %.3f | حمل بار: %s | علامت محلی: %.2f"
+            ) % (
+                focus.id, focus.species_signature, focus.energy, focus.age,
+                int(sensors.get("nearby_organisms", 0)),
+                ("—" if sensors.get("nearest_organism_dist", 999) >= 999 else "%.1f" % sensors["nearest_organism_dist"]),
+                sensors.get("signal_value", 0.0), sensors.get("signal_strength", 0.0),
+                sensors.get("human_value", 0.0), sensors.get("human_broadcast", 0.0),
+                stm.get("stm_size", 0), stm.get("stm_activity", 0.0),
+                stm.get("stm_write_activity", 0.0), stm.get("stm_decay", 0.0),
+                float(pred.get("pred_err_mean", 0.0)),
+                ("بله" if float(getattr(focus, "carrying_amount", 0.0) or 0.0) > 0 else "خیر"),
+                float(sensors.get("mark_here_value", sensors.get("mark_value", 0.0)) or 0.0),
+            ))
+        self.comm_log.delete(0, tk.END)
+        for entry in reversed(engine.recent_signals(60)):
+            kind = entry.get("kind") or "?"
+            who = entry.get("source_id") or "?"
+            pos = "(%s,%s)" % (entry.get("x"), entry.get("y")) if entry.get("x") is not None else "سراسری"
+            self.comm_log.insert(
+                tk.END,
+                "t%s %s %s val=%.2f @%s" % (entry.get("tick", entry.get("born", "?")), kind, who, float(entry.get("value") or 0.0), pos),
+            )
+
     # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
-        w_scale = self.canvas_width / self.engine.env.width
-        h_scale = self.canvas_height / self.engine.env.height
-        world_x = int(event.x / w_scale)
-        world_y = int(event.y / h_scale)
+        w_scale, h_scale, _vw, _vh = self._canvas_scale()
+        world_x, world_y = self.engine.env.normalize_pos((int(event.x / w_scale), int(event.y / h_scale)))
+        if getattr(self, "_select_on_click", False):
+            self._select_on_click = False
+            picked = None
+            best = 1e9
+            for organism in self.engine.organisms:
+                if not organism.alive:
+                    continue
+                dist = self.engine.env.topology.manhattan((organism.x, organism.y), (world_x, world_y))
+                if dist < best:
+                    best = dist
+                    picked = organism
+            if picked is not None and best <= 2:
+                self.selected_org_id = picked.id
+                self.status_message = "موجود %s انتخاب شد" % picked.id
+            else:
+                self.status_message = "موجودی نزدیک نقطهٔ کلیک نبود"
+            self.update_canvas()
+            self.update_stats()
+            return
         arch_type = self.arch_combo.get() or None
         self.god.spawn_organism(world_x, world_y, arch_type=arch_type)
         self.update_canvas()
@@ -447,6 +832,87 @@ class BazoShoGUI:
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("خطا", str(exc))
 
+    @staticmethod
+    def _champion_text(champion):
+        if not champion:
+            return "—"
+        return "%s (%s) امتیاز %.1f" % (
+            champion.get("species_label") or champion.get("species"),
+            champion.get("arch_type"),
+            float(champion.get("fitness") or 0.0),
+        )
+
+    def gui_refresh_champions(self):
+        self.saved_champions = self.engine.saved_champions()
+        self.champion_listbox.delete(0, tk.END)
+        for item in self.saved_champions:
+            champion = item["champion"]
+            self.champion_listbox.insert(
+                tk.END,
+                "■ %s | امتیاز %.1f | تیک %s | نسل %s"
+                % (
+                    champion.get("species_label") or champion.get("species"),
+                    float(champion.get("fitness") or 0.0),
+                    champion.get("tick"),
+                    champion.get("generation"),
+                ),
+            )
+            if champion.get("color"):
+                self.champion_listbox.itemconfig(tk.END, foreground=champion["color"])
+        lines = [
+            "دوره فعلی: %d (تولد دوباره: %d)" % (self.engine.era, self.engine.rebirths),
+            "بهترین تاکنون: %s" % self._champion_text(self.engine.best_ever),
+            "بذر نسل بعد (انتخاب‌شده): %s" % self._champion_text(self.engine.active_champion),
+            "پوشه: %s" % self.engine.champion_store.directory,
+        ]
+        if self.engine.last_rebirth:
+            lines.append(
+                "آخرین تولد دوباره: تیک %s، %d موجود"
+                % (self.engine.last_rebirth.get("tick"), self.engine.last_rebirth.get("spawned", 0))
+            )
+        self.lbl_champion.config(text="\n".join(lines))
+
+    def gui_save_champion(self):
+        champion = self.engine.champion_for_saving()
+        if champion is None:
+            messagebox.showwarning("گونهٔ برتر", "هنوز موجودی برای انتخاب گونهٔ برتر وجود ندارد.")
+            return
+        path = self.engine.save_champion(champion)
+        if path:
+            self.gui_refresh_champions()
+            messagebox.showinfo("گونهٔ برتر", "ذخیره شد:\n%s\n%s" % (self._champion_text(champion), path))
+        else:
+            messagebox.showerror("گونهٔ برتر", "ذخیره انجام نشد.")
+
+    def gui_select_champion_seed(self):
+        selection = self.champion_listbox.curselection()
+        if not selection or selection[0] >= len(self.saved_champions):
+            messagebox.showwarning("توجه", "ابتدا یک گونهٔ برتر ذخیره‌شده را انتخاب کنید.")
+            return
+        item = self.saved_champions[selection[0]]
+        self.engine.set_active_champion(item["champion"], item["path"])
+        self.gui_refresh_champions()
+        self.update_stats()
+        messagebox.showinfo("بذر نسل بعد", "بذر نسل بعد: %s" % self._champion_text(item["champion"]))
+
+    def gui_rebirth(self):
+        result = self.engine.rebirth_from_champion(reason="manual")
+        self.gui_refresh_champions()
+        self.update_canvas()
+        self.update_stats()
+        if result.get("ok"):
+            messagebox.showinfo(
+                "نسل جدید",
+                "دوره %d آغاز شد: %d موجود از گونهٔ برتر." % (result.get("era"), result.get("spawned", 0)),
+            )
+        else:
+            reasons = {
+                "no_champion": "هنوز گونهٔ برتری وجود ندارد.",
+                "bad_champion": "فایل گونهٔ برتر خراب است.",
+                "world_full": "جهان پر است.",
+            }
+            messagebox.showwarning("نسل جدید", reasons.get(result.get("reason"), str(result.get("reason"))))
+
     def gui_refresh_species(self):
         self.species_signatures = []
         self.species_listbox.delete(0, tk.END)
@@ -455,9 +921,13 @@ class BazoShoGUI:
             state = "منقرض" if record.get("extinct") else "زنده"
             self.species_listbox.insert(
                 tk.END,
-                "%s | %s | جمعیت: %s | %s"
+                "■ %s | %s | جمعیت: %s | %s"
                 % (record.get("label"), record.get("arch_type"), record.get("population", 0), state),
             )
+            if hasattr(self.engine, "species_color"):
+                self.species_listbox.itemconfig(
+                    tk.END, foreground=self.engine.species_color(record.get("signature"))
+                )
         self.lbl_diversity.config(
             text="شاخص تنوع (شانون): %s | گونه‌های زنده: %d\nگانه‌های ثبت‌شده در آرشیو: %d"
             % (

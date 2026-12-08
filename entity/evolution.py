@@ -12,6 +12,22 @@ from cognition.compatibility import IncompatibleArchitectures
 from cognition.hybrid import evaluate_recombination, recombine
 from core.sandbox import Sandbox
 from entity.organism import Organism
+from entity.selection import adapt_mutation_rate
+
+
+def _child_mutation_rate(parent_rates, default_rate, rng, adaptation):
+    """Return the child's heritable rate, or ``None`` when self-adaptation is off."""
+    if not adaptation:
+        return None
+    rates = [rate for rate in parent_rates if rate is not None]
+    base = sum(rates) / len(rates) if rates else float(default_rate)
+    return adapt_mutation_rate(
+        base,
+        rng,
+        tau=adaptation.get("tau", 0.2),
+        low=adaptation.get("low", 0.02),
+        high=adaptation.get("high", 0.8),
+    )
 
 
 class EvolutionSystem:
@@ -34,6 +50,7 @@ class EvolutionSystem:
         energy_cost=75,
         child_energy=75,
         tick=0,
+        adaptation=None,
     ):
         if not EvolutionSystem.can_reproduce(organism, threshold):
             return None
@@ -59,13 +76,16 @@ class EvolutionSystem:
             architecture_history_limit=organism.arch_history.limit,
         )
 
+        child.mutation_rate = _child_mutation_rate([organism.mutation_rate], mutation_rate, rng, adaptation)
+        effective_rate = mutation_rate if child.mutation_rate is None else child.mutation_rate
         mutation, error = Sandbox.execute_safely(
-            child.cognition.mutate, mutation_rate, rng, {"generation": child.generation}
+            child.cognition.mutate, effective_rate, rng, {"generation": child.generation}
         )
         if error:
             mutation = {"changed": False, "events": [], "error": str(error[0])}
             child.last_learning_error = Sandbox.summarise_error(error)
         mutation = mutation or {"changed": False, "events": []}
+        organism.offspring += 1
 
         # The child's own architecture history starts from the inherited,
         # already-mutated architecture; the parent's history is not merged.
@@ -102,6 +122,7 @@ class EvolutionSystem:
         tick=0,
         available_sensors=None,
         policy=None,
+        adaptation=None,
     ):
         """Recombine two fertile parents. Returns an outcome dict, never raises."""
         rng = rng or random
@@ -148,8 +169,12 @@ class EvolutionSystem:
             architecture_history_limit=max(parent_a.arch_history.limit, parent_b.arch_history.limit),
         )
 
+        child.mutation_rate = _child_mutation_rate(
+            [parent_a.mutation_rate, parent_b.mutation_rate], mutation_rate, rng, adaptation
+        )
+        effective_rate = mutation_rate if child.mutation_rate is None else child.mutation_rate
         mutation, error = Sandbox.execute_safely(
-            child.cognition.mutate, mutation_rate, rng, {"generation": child.generation}
+            child.cognition.mutate, effective_rate, rng, {"generation": child.generation}
         )
         if error:
             mutation = {"changed": False, "events": [], "error": str(error[0])}
@@ -171,6 +196,8 @@ class EvolutionSystem:
 
         parent_a.energy -= energy_cost
         parent_b.energy -= energy_cost
+        parent_a.offspring += 1
+        parent_b.offspring += 1
 
         child.arch_history.record(
             child.cognition,

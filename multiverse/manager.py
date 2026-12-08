@@ -16,6 +16,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from cognition.contract import Limits
+from core.config import load_config
 from core.engine import SimulationEngine
 from core.paths import resolve_path
 from entity.organism import Organism
@@ -80,6 +81,12 @@ class MultiverseManager:
         self.create_world(name="جهان ۱", activate=True)
 
     # ------------------------------------------------------------- creation
+    def _is_open_mode(self, config_overrides: Optional[Dict[str, Any]] = None) -> bool:
+        mode = (config_overrides or {}).get("evolution_mode")
+        if mode is None:
+            mode = load_config(self.base_config_path).get("evolution_mode", "classic")
+        return str(mode).lower() == "open"
+
     def _archive_for(self, world_id: str) -> ArchiveStore:
         return ArchiveStore(
             directory=os.path.join(self.directory, "archive", world_id),
@@ -96,7 +103,8 @@ class MultiverseManager:
     ) -> World:
         self._created += 1
         world_id = uuid.uuid4().hex[:8]
-        if seed is None:
+        if seed is None and not self._is_open_mode(config_overrides):
+            # open-evolution worlds pick a fresh random seed themselves (v0.11)
             seed = self._seed + self._created
         engine = SimulationEngine(
             config_path=self.base_config_path,

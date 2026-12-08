@@ -18,6 +18,7 @@ env/
 /multiverse_worlds/
 /architectures/
 /save_state.json
+/champions/
 *.tmp
 
 # Editors / OS
