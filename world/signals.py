@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from world.physics import Physics
+from world.topology import Topology
 
 __all__ = ["SignalField"]
 
@@ -24,6 +25,8 @@ class SignalField:
         self.log_limit = max(10, int(log_limit))
         self.pulses: List[Dict[str, Any]] = []
         self.log: List[Dict[str, Any]] = []
+        # v0.16: world geometry (attached by the engine; None = legacy plane)
+        self.topology: Optional[Topology] = None
         # A broadcast that every organism hears regardless of position.
         self.broadcast: Optional[Dict[str, Any]] = None
 
@@ -115,11 +118,15 @@ class SignalField:
         nearest_human_dist = 1e9
         here_value = 0.0
         here_strength = 0.0
+        topo = self.topology
         for pulse in self.pulses:
             px, py = pulse.get("x"), pulse.get("y")
             if px is None or py is None:
                 continue
-            dist = Physics.distance((x, y), (px, py))
+            if topo is not None:
+                dist = topo.distance((x, y), (px, py))
+            else:
+                dist = Physics.distance((x, y), (px, py))
             if dist > radius:
                 continue
             strength = float(pulse.get("strength", 0.0) or 0.0)
@@ -147,6 +154,8 @@ class SignalField:
             px, py = pulse.get("x"), pulse.get("y")
             if px is None or py is None:
                 dx = dy = 0.0
+            elif topo is not None:
+                dx, dy = topo.direction(x, y, px, py)
             else:
                 dx = 0.0 if px == x else (1.0 if px > x else -1.0)
                 dy = 0.0 if py == y else (1.0 if py > y else -1.0)

@@ -367,7 +367,7 @@ class OpenEvolutionMixin:
         emits = int(counts.get("emit", 0) or 0)
         marks = int(counts.get("mark", 0) or 0)
         tick = max(1, int(getattr(self, "tick_count", 0) or 0))
-        return {
+        result = {
             "alive": len(living),
             "species_alive": len(species),
             "mean_pred_err": round(sum(pred_errs) / len(pred_errs), 4) if pred_errs else 0.0,
@@ -385,6 +385,12 @@ class OpenEvolutionMixin:
             "max_stm_size": mem.get("max_stm_size", 0),
             "trace_marks": len(getattr(getattr(self.env, "traces", None), "marks", {}) or {}),
         }
+        recorder = getattr(self, "observation", None)
+        if recorder is not None:
+            # v0.16 observation-only extras (edge time, H/e^H, memory reads/writes,
+            # prediction vs naive baseline, signal-response). Never read by selection.
+            result.update(recorder.summary(self))
+        return result
 
 
     def open_species_root(self) -> Optional[str]:
