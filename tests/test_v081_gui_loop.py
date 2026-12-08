@@ -20,7 +20,7 @@ class FakeRoot:
 def make_stub(fail_times):
     calls = {"advance": 0}
 
-    def advance_world(_world_id):
+    def advance(_n):
         calls["advance"] += 1
         if calls["advance"] <= fail_times:
             raise RuntimeError("boom %d" % calls["advance"])
@@ -32,7 +32,9 @@ def make_stub(fail_times):
         status_message="",
         tick_delay=5,
         root=FakeRoot(),
-        multiverse=SimpleNamespace(advance_world=advance_world, active_id="w"),
+        mode="v2",
+        ticks_per_frame=1,
+        _advance=advance,
         update_canvas=lambda: None,
         update_stats=lambda: None,
     )
@@ -43,7 +45,7 @@ def make_stub(fail_times):
 @unittest.skipIf(interface is None, "tkinter is not installed")
 class GuiLoopTests(unittest.TestCase):
     def run_loop(self, stub):
-        interface.BazoShoGUI.loop_simulation(stub)
+        interface.ArtimGUI.loop_simulation(stub)
 
     def test_error_is_reported_and_loop_keeps_rescheduling(self):
         stub, _ = make_stub(fail_times=1)

@@ -17,8 +17,10 @@ class BindFailureArchitecture(ConstantArchitecture):
 
 class MetacognitionTests(unittest.TestCase):
     def setUp(self):
-        self.engine = SimulationEngine(archive=ArchiveStore(enabled=False))
-        self.organism = self.engine.organisms[0]
+        self.engine = SimulationEngine(archive=ArchiveStore(enabled=False),
+                                       config_overrides={"evolution_mode": "single_learner", "world_width": 40, "world_height": 40})
+        self.engine.organisms.clear()
+        self.organism = self.engine.spawn_organism(10, 10, arch_type="graph")
         self.before = copy.deepcopy(self.organism.cognition.to_dict())
         self.tick = self.engine.tick_count
         self.population = len(self.engine.organisms)

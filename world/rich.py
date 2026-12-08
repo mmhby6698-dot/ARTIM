@@ -1,8 +1,8 @@
-"""Richer world physics (v0.13) — terrain, resource kinds, day cycle, contact.
+"""Richer world physics (v0.13) — terrain, resource kinds, day cycle.
 
 Everything here is *physics*: energy moves, drains, or appears according to
-local rules. Nothing scores an organism as "good" or "bad". Open-mode brains
-may sense these channels; evolution is free to ignore them.
+local rules. Nothing scores an organism as "good" or "bad". The organism may sense these channels
+or ignore them.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ __all__ = [
     "pick_resource_kind",
     "day_phase",
     "night_factor",
-    "contact_transfer",
 ]
 
 TERRAIN_PLAIN = 0
@@ -91,25 +90,3 @@ def night_factor(phase: float) -> float:
     """0 at noon-ish, 1 at midnight-ish (phase 0 = dawn)."""
     # phase 0..1 → night strongest around 0.0/1.0, day around 0.5
     return 0.5 - 0.5 * math.cos(2.0 * math.pi * float(phase))
-
-
-def contact_transfer(energy_a: float, energy_b: float, ratio: float = 1.25, steal: float = 4.0,
-                     fraction: float = 0.08) -> Tuple[float, float]:
-    """Symmetric contact rule: the clearly stronger side takes a little energy.
-
-    Returns (delta_a, delta_b) to apply. No-op when energies are close.
-    """
-    try:
-        ea, eb = float(energy_a), float(energy_b)
-    except (TypeError, ValueError):
-        return 0.0, 0.0
-    ratio = max(1.01, float(ratio))
-    steal = max(0.0, float(steal))
-    fraction = max(0.0, float(fraction))
-    if ea >= eb * ratio and ea > eb:
-        amount = min(steal, fraction * (ea - eb), max(0.0, eb - 1.0))
-        return amount, -amount
-    if eb >= ea * ratio and eb > ea:
-        amount = min(steal, fraction * (eb - ea), max(0.0, ea - 1.0))
-        return -amount, amount
-    return 0.0, 0.0

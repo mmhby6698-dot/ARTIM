@@ -4,8 +4,7 @@ RULE EXCEPTION (by the owner's decision): this mode — and only this mode —
 uses a scalar reward. reward = clip(delta_energy / scale) + direct human
 pleasure/pain; death = a large negative reward. The reward drives the
 three-factor plasticity of ``SingleLearnerNet`` and is also given back as a
-raw sensor ("feeling"). Classic and open modes never import this mixin's
-reward path.
+raw sensor ("feeling"). The v2 mode never uses this mixin's reward path.
 
 No behaviour is written here: the controller only moves numbers between the
 world and the brain. On death the organism respawns with its learned
@@ -33,13 +32,7 @@ SL_BRAIN_DEFAULTS = {
 
 class SingleLearnerMixin:
     def _init_single_learner(self) -> None:
-        mode = str(self.config.get("evolution_mode", "classic")).lower()
-        self.single_mode = mode == "single_learner"
-        if self.single_mode:
-            self.evolution_mode = "single_learner"
-            self.open_mode = False
-            self.species_floor = 0
-            self.max_organisms = 1
+        self.single_mode = self.evolution_mode == "single_learner"
         cfg = dict(SL_BRAIN_DEFAULTS)
         cfg.update({k: self.config[k] for k in SL_BRAIN_DEFAULTS if k in self.config})
         self.sl_cfg = cfg
