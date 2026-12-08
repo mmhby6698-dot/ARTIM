@@ -41,7 +41,7 @@ class TraceAndBodyTests(unittest.TestCase):
 
     def test_carry_survives_save(self):
         eng = make_open(seed=12)
-        org = eng.organisms[0]
+        org = eng.spawn_organism(5, 5)
         org.carrying_amount = 7.0
         org.carrying_kind = "rich"
         data = org.to_dict()

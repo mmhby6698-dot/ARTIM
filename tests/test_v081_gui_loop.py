@@ -34,6 +34,7 @@ def make_stub(fail_times):
         root=FakeRoot(),
         mode="v2",
         ticks_per_frame=1,
+        speed=SimpleNamespace(get=lambda: 3),
         _advance=advance,
         update_canvas=lambda: None,
         update_stats=lambda: None,

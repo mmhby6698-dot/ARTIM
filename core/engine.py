@@ -1,11 +1,8 @@
 """World/execution engine for ARTIM (single organism only).
 
-Since v2.0.0-alpha.4 the program is about ONE organism. The engine runs one
-of two modes (``evolution_mode`` in ``config.json``):
-
-* ``"v2"`` (default) - the ARTIM v2 single learner (numpy brain, curriculum
-  world, see ``core/v2_runner.py``);
-* ``"single_learner"`` - the v0.17 «یادگیرنده» single organism.
+Since v2.0.0-alpha.5 the program has ONE organism and ONE mode, ``"v2"``
+(the ARTIM v2 single learner: numpy brain, curriculum world, see
+``core/v2_runner.py``). The v0.17 «یادگیرنده» mode was removed in alpha.5.
 
 All population, evolution, open-mode, species and founder code from v0.1-v2.0.0-alpha.3
 was removed; it lives in git history (before the v2.0.0-alpha.4 commit).
@@ -21,8 +18,6 @@ from core.config import load_config
 from core.laws import WorldLaws
 from core.observation import ObservationRecorder
 from core.paths import resolve_path
-from core.sandbox import Sandbox  # noqa: F401 - used by the single-learner mixin
-from core.single_learner import SingleLearnerMixin
 from entity.organism import Organism
 from storage.archive import ArchiveStore
 from storage.history import BoundedIdSet, HistoryManager
@@ -32,7 +27,7 @@ from world.environment import Environment
 from world.signals import SignalField
 from world.traces import TraceField
 
-MODES = ("v2", "single_learner")
+MODES = ("v2",)
 DEFAULT_MODE = "v2"
 
 
@@ -62,7 +57,7 @@ def resolve_mode(config):
     return mode if mode in MODES else DEFAULT_MODE
 
 
-class SimulationEngine(SingleLearnerMixin):
+class SimulationEngine:
     def __init__(self, config_path="config.json", seed=None, archive=None, config_overrides=None):
         self.config_path = config_path
         self.config = load_config(config_path)
@@ -70,14 +65,6 @@ class SimulationEngine(SingleLearnerMixin):
             self.config.update(config_overrides)
         self.evolution_mode = resolve_mode(self.config)
         self.config["evolution_mode"] = self.evolution_mode
-        if self.evolution_mode == "single_learner":
-            # v0.17: the single learner has its own world defaults (sl_overrides)
-            defaults = self.config.get("sl_overrides") or {}
-            if isinstance(defaults, dict):
-                for key, value in defaults.items():
-                    if config_overrides and key in config_overrides:
-                        continue
-                    self.config[key] = value
         self.laws = WorldLaws(config_path)
         self.seed = resolve_seed(self.config, seed)
         self.rng = random.Random(self.seed)
@@ -113,8 +100,6 @@ class SimulationEngine(SingleLearnerMixin):
             enabled=bool(self.config.get("archive_enabled", True)),
         )
 
-        # v0.17: single_learner mode (the one mode with a reward; see docs)
-        self._init_single_learner()
         # v2.0: ARTIM v2 (numpy brain, curriculum world); numpy is imported lazily
         self.v2_mode = self.evolution_mode == "v2"
         self.v2 = None
@@ -242,12 +227,9 @@ class SimulationEngine(SingleLearnerMixin):
             self.env.ecology.seed(self.env, self._int_config("initial_resources", 40))
         else:
             self.env.spawn_resources(count=self._int_config("initial_resources", 40))
-        if self.v2_mode:
-            from core.v2_runner import V2Runner  # lazy: needs numpy
+        from core.v2_runner import V2Runner  # lazy: needs numpy
 
-            self.v2 = V2Runner(self.config, seed=self.seed)
-            return
-        self._sl_initialize()
+        self.v2 = V2Runner(self.config, seed=self.seed)
 
     def spawn_organism(self, x, y, arch_type=None, energy=None, architecture=None, origin="created",
                        parents=None, generation=None):
@@ -290,12 +272,9 @@ class SimulationEngine(SingleLearnerMixin):
 
     # ------------------------------------------------------------------ tick
     def step(self):
-        if self.v2_mode:
-            self.tick_count += 1
-            self.v2.step()
-            self.last_step_seconds = self.v2.last_step_seconds
-            return None
-        return self._sl_step()
+        self.tick_count += 1
+        self.v2.step()
+        self.last_step_seconds = self.v2.last_step_seconds
 
     def _archive(self, organism, error=None):
         """Record one finished life of the single organism."""
@@ -357,9 +336,7 @@ class SimulationEngine(SingleLearnerMixin):
             "organisms": [organism.to_dict() for organism in self.organisms],
             "dead_organisms": self.dead_organisms[-100:],
         }
-        if not self.v2_mode:
-            state["single_learner"] = self.sl_to_dict()
-        if self.v2_mode and self.v2 is not None:
+        if self.v2 is not None:
             state["v2"] = self.v2.to_dict()
         signals = getattr(self.env, "signals", None)
         if signals is not None:
@@ -422,8 +399,6 @@ class SimulationEngine(SingleLearnerMixin):
                 self._archived.add(identifier)
         if isinstance(data.get("v2"), dict) and self.v2_mode and self.v2 is not None:
             self.v2.load(data["v2"])
-        if isinstance(data.get("single_learner"), dict) and not self.v2_mode:
-            self.sl_from_dict(data["single_learner"])
 
     def save_snapshot(self, filepath="save_state.json"):
         filepath = resolve_path(filepath)

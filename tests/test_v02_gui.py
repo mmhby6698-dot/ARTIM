@@ -93,12 +93,10 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertNotIn("BazoSho", self.root.title())
         self.assertEqual(self.gui.mode, "v2")
 
-    def test_only_three_clearly_named_tabs_with_the_learner_second(self):
+    def test_only_two_tabs_main_organism_and_help(self):
         nb = self.gui.sidebar
         names = [nb.tab(i, "text") for i in range(nb.index("end"))]
-        self.assertEqual(len(names), 3)
-        self.assertEqual(names[1], "یادگیرنده")
-        self.assertIn("راهنما", names)
+        self.assertEqual(names, ["موجود اصلی", "راهنما"])
         self.assertTrue(all(len(n) <= 12 for n in names))
 
     def test_running_a_few_frames_updates_the_panels_without_error(self):
@@ -130,14 +128,24 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(f({"pred_err": 0.02, "base_err": 0.04}, 50000, [])[0], "better")
         self.assertEqual(f({"pred_err": 0.06, "base_err": 0.04}, 500000, [])[0], "worse")
 
-    def test_switching_to_the_learner_tab_makes_a_single_organism_world(self):
+    def test_map_zoom_follow_and_fit(self):
         g = self.gui
-        g.new_world("single_learner")
-        eng = g.engines["single_learner"]
+        cam = g.camera
+        g.update_canvas()
+        self.assertTrue(cam.follow)
+        default = cam.scale
+        self.assertGreaterEqual(default, cam.fit_scale())
+        g.map_zoom(1.5)
+        self.assertGreater(cam.scale, default)
         for _ in range(30):
-            eng.step()
-        self.assertLessEqual(len(eng.organisms), 1)
-        g.new_world("v2")
+            g.map_zoom(1.5)
+        self.assertLessEqual(cam.scale, 30.0 + 1e-6)
+        g.map_fit()
+        self.assertAlmostEqual(cam.scale, cam.fit_scale())
+        self.assertFalse(cam.follow)
+        g.follow_var.set(True)
+        g.map_toggle_follow()
+        self.assertTrue(cam.follow)
 
     def test_legacy_modes_fall_back_to_v2(self):
         eng = self.gui._make_engine("open")

@@ -12,13 +12,14 @@ REMOVED_MODULES = (
     "cognition.hybrid", "cognition.compatibility", "entity.evolution", "entity.selection",
     "storage.champions", "storage.colors", "storage.genealogy", "god_mode.controller",
     "multiverse", "storage.architecture_store",
+    "core.single_learner", "cognition.sl_net", "world.sl_world", "god_mode.sl_panel",
 )
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class SingleOrganismTests(unittest.TestCase):
-    def test_only_two_modes_and_v2_is_the_default(self):
-        self.assertEqual(set(MODES), {"v2", "single_learner"})
+    def test_only_one_mode_and_it_is_v2(self):
+        self.assertEqual(set(MODES), {"v2"})
         self.assertEqual(DEFAULT_MODE, "v2")
         self.assertEqual(SimulationEngine(seed=1).evolution_mode, "v2")
 
@@ -55,10 +56,10 @@ class SingleOrganismTests(unittest.TestCase):
             self.assertFalse([k for k in cfg if key in k.lower()], key)
         self.assertEqual(cfg["evolution_mode"], "v2")
 
-    def test_version_is_alpha4(self):
+    def test_version_is_alpha6(self):
         from core.version import __version__
 
-        self.assertEqual(__version__, "2.0.0-alpha.4")
+        self.assertEqual(__version__, "2.0.0-alpha.6")
 
     def test_snapshot_round_trip_of_the_learner(self):
         import tempfile
@@ -83,11 +84,6 @@ class SingleOrganismTests(unittest.TestCase):
         for _ in range(1500):
             eng.step()
         self.assertLessEqual(len(eng.organisms), 1)
-
-    def test_learner_mode_does_not_import_numpy_brain_stack_for_v2(self):
-        eng = SimulationEngine(seed=1, config_overrides={"evolution_mode": "single_learner"})
-        self.assertFalse(eng.v2_mode)
-
 
 if __name__ == "__main__":
     unittest.main()

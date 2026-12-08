@@ -36,6 +36,10 @@ V2_WORLD_DEFAULTS: Dict[str, Any] = {
     "v2_predator_approach": 0.6, "v2_block_density": 0.04, "v2_storm_period": 400,
     "v2_storm_length": 60, "v2_storm_drain": 0.5, "v2_seed_interval": 30, "v2_plant_delay": 80,
     "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 60,
+    # alpha.6 ecology: food never goes extinct, toxic is capped and decays
+    "v2_food_min_density": 0.5, "v2_food_background_rate": 0.05, "v2_food_spoil_rate": 0.0,
+    "v2_seed_max_density": 0.03, "v2_seed_decay_rate": 0.001,
+    "v2_toxic_decay_rate": 0.002, "v2_toxic_spawn_rate": 0.05, "v2_toxic_cap_factor": 1.0,
     "v2_reward_scale": 10.0, "v2_death_penalty": -1.0, "v2_level": 0,
     # v2.0.0-alpha.2 stricter curriculum (world rule): N consecutive long lives at this level,
     # a minimum time at the level, or one sustained life; regress if lifespan collapses.
@@ -346,20 +350,72 @@ class V2World:
 
     def _world_tick(self) -> None:
         c, rng, n, cells = self.cfg, self.rng, self.size, self.cells
-        # food regrowth around patches (slower at night)
+        # --- ecology (alpha.6): food and toxic are counted separately ----------------
+        # Before alpha.6 the regrowth target counted FOOD + TOXIC together, toxic never
+        # disappeared, and new growth was toxic with probability v2_toxic_fraction, so
+        # toxic slowly filled the whole quota and food went extinct.
+        food = toxic = 0
+        for v in cells:
+            if v == FOOD:
+                food += 1
+            elif v == TOXIC:
+                toxic += 1
+        # spoilage: uneaten food disappears (never turns toxic); toxic decays too
+        spoil = float(c.get("v2_food_spoil_rate", 0.0))
+        tdecay = float(c.get("v2_toxic_decay_rate", 0.0))
+        if spoil > 0 or tdecay > 0:
+            for i, v in enumerate(cells):
+                if v == FOOD and spoil > 0 and rng.random() < spoil:
+                    cells[i] = EMPTY
+                    food -= 1
+                    self._count("food_spoiled")
+                elif v == TOXIC and tdecay > 0 and rng.random() < tdecay:
+                    cells[i] = EMPTY
+                    toxic -= 1
+                    self._count("toxic_decayed")
         target = float(c["v2_food_density"]) * n * n
-        have = self._food_count = getattr(self, "_food_count", None)
-        if have is None or self.tick % 50 == 0:
-            have = sum(1 for v in cells if v in (FOOD, TOXIC))
+        floor = float(c.get("v2_food_min_density", 0.5)) * target
         rate = 0.5 if self.is_night() else 1.0
-        if have < target and rng.random() < rate:
-            px, py = self.patches[rng.randrange(len(self.patches))]
-            i = self.idx(px + int(rng.gauss(0, 4)), py + int(rng.gauss(0, 4)))
+        share = float(c["v2_toxic_fraction"]) if self.level >= 1 else 0.0
+        share = max(0.0, min(0.9, share))
+        # regrowth around patches, driven by the FOOD count only (patches + seasons stay)
+        if food < target and (rng.random() < rate or food < floor):
+            tries = 6 if food < floor else 1
+            for _ in range(tries):
+                px, py = self.patches[rng.randrange(len(self.patches))]
+                i = self.idx(px + int(rng.gauss(0, 4)), py + int(rng.gauss(0, 4)))
+                if cells[i] == EMPTY and i != self.y * n + self.x:
+                    cells[i] = FOOD
+                    food += 1
+                    break
+        # background spawn: does not depend on existing food or on patches, so food
+        # can never stay extinct even if every patch area is blocked
+        bg = float(c.get("v2_food_background_rate", 0.05))
+        if food < target and rng.random() < bg * (3.0 if food < floor else 1.0):
+            i = self._random_empty()
             if cells[i] == EMPTY and i != self.y * n + self.x:
-                toxic = self.level >= 1 and rng.random() < float(c["v2_toxic_fraction"])
-                cells[i] = TOXIC if toxic else FOOD
-                have += 1
-        self._food_count = have
+                cells[i] = FOOD
+                food += 1
+                self._count("food_background")
+        # toxic: spawned at its configured share of the food supply, hard-capped
+        if share > 0:
+            cap_share = min(0.9, share * float(c.get("v2_toxic_cap_factor", 1.0)))
+            allowed = cap_share / (1.0 - cap_share) * max(food, target * 0.5)
+            if toxic > allowed + 1:
+                # over the cap: remove surplus toxic (oldest-agnostic random choice)
+                surplus = int(toxic - allowed)
+                idx = [i for i, v in enumerate(cells) if v == TOXIC]
+                rng.shuffle(idx)
+                for i in idx[:surplus]:
+                    cells[i] = EMPTY
+                    toxic -= 1
+                    self._count("toxic_capped")
+            elif toxic < allowed and rng.random() < float(c.get("v2_toxic_spawn_rate", 0.05)):
+                i = self._random_empty()
+                if cells[i] == EMPTY and i != self.y * n + self.x:
+                    cells[i] = TOXIC
+                    toxic += 1
+        self._food_count = food + toxic
         if self.food_events:
             due = [e for e in self.food_events if e[0] <= self.tick]
             if due:
@@ -380,8 +436,32 @@ class V2World:
                         if cells[j] == EMPTY:
                             cells[j] = FOOD
                     self._count("plant_grown")
-        if self.level >= 4 and self.tick % int(c["v2_seed_interval"]) == 0:
-            cells[self._random_empty()] = SEED
+        if self.level >= 4:
+            # alpha.6: seeds used to pile up for ever (and _random_empty falls back to ANY cell
+            # when nothing is empty, overwriting food, stones and wood). Now seeds only go on
+            # empty cells, are capped, and slowly disappear if nobody picks them up.
+            seeds = [i for i, v in enumerate(cells) if v == SEED]
+            cap = int(float(c.get("v2_seed_max_density", 0.03)) * n * n)
+            decay = float(c.get("v2_seed_decay_rate", 0.001))
+            if decay > 0 and seeds:
+                kept = []
+                for i in seeds:
+                    if rng.random() < decay:
+                        cells[i] = EMPTY
+                        self._count("seed_decayed")
+                    else:
+                        kept.append(i)
+                seeds = kept
+            if len(seeds) > cap:
+                rng.shuffle(seeds)
+                for i in seeds[cap:]:
+                    cells[i] = EMPTY
+                    self._count("seed_capped")
+                seeds = seeds[:cap]
+            if self.tick % int(c["v2_seed_interval"]) == 0 and len(seeds) < cap:
+                i = self._random_empty()
+                if cells[i] == EMPTY:
+                    cells[i] = SEED
         sheltered = None
         if self.predators:
             radius = int(c["v2_predator_radius"])
