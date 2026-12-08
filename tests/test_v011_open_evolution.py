@@ -21,6 +21,12 @@ def make_open(seed=7, **overrides):
         "archive_enabled": False,
         "champions_dir": tempfile.mkdtemp(prefix="open_champ_"),
         "archive_dir": tempfile.mkdtemp(prefix="open_arch_"),
+        # v0.16: these tests exercise the extinction/reseed *mechanism*, so they
+        # pin the old small bounded world (the big torus ecology rarely goes extinct)
+        "open_overrides": {},
+        "world_topology": "bounded",
+        "resource_ecology": False,
+        "open_initial_organisms": 10,
     }
     config.update(overrides)
     return SimulationEngine(

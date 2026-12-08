@@ -1,6 +1,7 @@
 import random
 
-from world.physics import Physics
+from world.ecology import ResourceEcology
+from world.topology import Topology, normalize_topology
 from world.rich import (
     DEFAULT_RESOURCE_TABLE,
     TERRAIN_BARREN,
@@ -18,9 +19,17 @@ OBJECT_KINDS = ("wall", "switch", "gate")
 
 
 class Environment:
-    def __init__(self, width=50, height=50, rng=None, rich_world=False):
+    def __init__(self, width=50, height=50, rng=None, rich_world=False, topology="torus"):
         self.width = width
         self.height = height
+        # v0.16: world geometry (torus by default; "bounded" = the old clamp)
+        self.topology_mode = normalize_topology(topology)
+        self._topology = Topology(width, height, self.topology_mode)
+        # v0.16: optional persistent resource patches (None = old uniform spawn)
+        self.ecology = None
+        # v0.16 observation-only movement diagnostics
+        self.move_stats = {"attempted": 0, "moved": 0, "edge_hit": 0, "blocked": 0}
+        self.storm_duration = 0
         # Resource layout is drawn from this generator so that two engines seeded
         # with the same seed get the same world. When no generator is given (the
         # god-mode panel), a private one is used.
@@ -48,6 +57,25 @@ class Environment:
         self.causal_events = []
         if self.rich_world:
             self.regenerate_terrain()
+
+    # ------------------------------------------------------------- topology
+    @property
+    def topology(self):
+        topo = self._topology
+        if topo.width != self.width or topo.height != self.height or topo.mode != self.topology_mode:
+            topo = Topology(self.width, self.height, self.topology_mode)
+            self._topology = topo
+        return topo
+
+    def set_topology(self, mode):
+        self.topology_mode = normalize_topology(mode)
+        return self.topology
+
+    def normalize_pos(self, pos):
+        return self.topology.normalize(pos[0], pos[1])
+
+    def distance(self, a, b):
+        return self.topology.distance(a, b)
 
     # -------------------------------------------------------------- terrain
     def regenerate_terrain(self):
@@ -85,7 +113,10 @@ class Environment:
         interval = int(self.storm_interval or 0)
         if interval > 0 and self.current_tick > 0 and self.current_tick % interval == 0:
             if self.rng.random() < 0.35:
-                self.storm_until = self.current_tick + max(3, self.day_length // 10)
+                duration = int(self.storm_duration or 0)
+                if duration <= 0:
+                    duration = max(3, self.day_length // 10)
+                self.storm_until = self.current_tick + duration
 
     def local_drain(self, pos, tick=None):
         """Extra energy drain this tick from hazard terrain and storms."""
@@ -120,7 +151,7 @@ class Environment:
         return (self.rng.randint(0, self.width - 1), self.rng.randint(0, self.height - 1))
 
     def add_resource(self, pos, amount, kind=None):
-        pos = Physics.clamp_position(pos, self.width, self.height)
+        pos = self.normalize_pos(pos)
         self.resources[pos] = self.resources.get(pos, 0) + amount
         if kind is None:
             kind = self.resource_kinds.get(pos, "food")
@@ -151,7 +182,7 @@ class Environment:
         kind = str(kind).lower()
         if kind not in OBJECT_KINDS:
             raise ValueError("unknown object kind %r" % kind)
-        pos = Physics.clamp_position(pos, self.width, self.height)
+        pos = self.normalize_pos(pos)
         self.objects[pos] = kind
         if kind == "gate":
             self.open_gates.discard(pos)
@@ -159,7 +190,7 @@ class Environment:
         return pos
 
     def remove_object(self, pos):
-        pos = Physics.clamp_position(pos, self.width, self.height)
+        pos = self.normalize_pos(pos)
         self.objects.pop(pos, None)
         self.open_gates.discard(pos)
         self.activated_switches.discard(pos)
@@ -225,15 +256,19 @@ class Environment:
 
     def get_nearby_resources(self, pos, radius=5):
         nearby = {}
-        for rpos, amount in self.resources.items():
-            if Physics.distance(pos, rpos) <= radius:
-                nearby[rpos] = amount
+        resources = self.resources
+        for cell, _dist in self.topology.cells_within(pos[0], pos[1], radius):
+            amount = resources.get(cell)
+            if amount is not None:
+                nearby[cell] = amount
         return nearby
 
     def get_nearby_resources_by_kind(self, pos, radius=5):
         counts = {name: 0.0 for name in self.resource_table}
-        for rpos, amount in self.resources.items():
-            if Physics.distance(pos, rpos) > radius:
+        resources = self.resources
+        for rpos, _dist in self.topology.cells_within(pos[0], pos[1], radius):
+            amount = resources.get(rpos)
+            if amount is None:
                 continue
             kind = self.resource_kind_at(rpos) or "food"
             counts[kind] = counts.get(kind, 0.0) + float(amount)
@@ -259,11 +294,24 @@ class Environment:
             "activated_switches": [[int(x), int(y)] for x, y in sorted(self.activated_switches)],
             "gate_opened_at": {"%s,%s" % (k[0], k[1]): v for k, v in self.gate_opened_at.items()},
             "causal_events": list(self.causal_events[-100:]),
+            "topology": self.topology_mode,
+            "storm_duration": int(self.storm_duration or 0),
+            "ecology": self.ecology.to_dict() if self.ecology is not None else None,
+            "move_stats": dict(self.move_stats),
         }
 
     def from_dict(self, data):
         self.width = data.get("width", 50)
         self.height = data.get("height", 50)
+        self.topology_mode = normalize_topology(data.get("topology", getattr(self, "topology_mode", "bounded")))
+        self.storm_duration = int(data.get("storm_duration", getattr(self, "storm_duration", 0)) or 0)
+        eco = data.get("ecology")
+        self.ecology = ResourceEcology.from_dict(eco) if isinstance(eco, dict) else None
+        stats = data.get("move_stats")
+        self.move_stats = {"attempted": 0, "moved": 0, "edge_hit": 0, "blocked": 0}
+        if isinstance(stats, dict):
+            for key in self.move_stats:
+                self.move_stats[key] = int(stats.get(key, 0) or 0)
         self.resources = {}
         for k_str, v in data.get("resources", {}).items():
             parts = k_str.split(",")

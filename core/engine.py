@@ -27,7 +27,8 @@ from storage.genealogy import Genealogy
 from storage.history import BoundedIdSet, HistoryManager
 from storage.persistence import Persistence
 from world.environment import Environment
-from world.physics import Physics
+from core.observation import ObservationRecorder
+from world.ecology import ECOLOGY_DEFAULTS, ResourceEcology
 from world.signals import SignalField
 from world.traces import TraceField
 from world.rich import contact_transfer
@@ -39,6 +40,15 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.config = load_config(config_path)
         if config_overrides:
             self.config.update(config_overrides)
+        # v0.16: open mode gets its own (larger, ecological) world defaults.
+        # Explicit config_overrides still win.
+        if str(self.config.get("evolution_mode", "classic")).lower() == "open":
+            open_defaults = self.config.get("open_overrides") or {}
+            if isinstance(open_defaults, dict):
+                for key, value in open_defaults.items():
+                    if config_overrides and key in config_overrides:
+                        continue
+                    self.config[key] = value
         self.laws = WorldLaws(config_path)
         # v0.11: an open-evolution world gets a fresh random seed unless one is
         # given explicitly or fixed in config (``open_seed``). It is recorded.
@@ -57,8 +67,11 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             height=self._int_config("world_height", 50),
             rng=self.world_rng,
             rich_world=self.rich_world,
+            topology=str(self.config.get("world_topology", "torus")),
         )
         self._configure_rich_world()
+        self._configure_ecology()
+        self.observation = ObservationRecorder(band=self._int_config("edge_band", 2))
         # v0.12 communication physics (local decaying pulses + human broadcast)
         self._init_signals()
         self._init_traces()
@@ -163,6 +176,20 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.open_birth_energy_fraction = float(self.config.get("open_birth_energy_fraction", 0.35) or 0.35)
         self.open_birth_energy_fraction = max(0.15, min(0.5, self.open_birth_energy_fraction))
 
+    def _configure_ecology(self, regenerate=True):
+        """v0.16 persistent resource patches (physics). Off = old uniform spawn."""
+        enabled = self.config.get("resource_ecology", False)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() in ("1", "true", "yes", "on")
+        if not enabled:
+            self.env.ecology = None
+            return None
+        params = {key: self.config.get(key) for key in ECOLOGY_DEFAULTS}
+        self.env.ecology = ResourceEcology(params)
+        if regenerate:
+            self.env.ecology.generate(self.env)
+        return self.env.ecology
+
     def _configure_rich_world(self):
         """Apply v0.13 rich-world config onto the environment (physics only)."""
         env = self.env
@@ -173,6 +200,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         env.night_metabolism_bonus = max(0.0, float(self.config.get("night_metabolism_bonus", 0.5) or 0.0))
         env.storm_interval = max(0, self._int_config("storm_interval", 200))
         env.storm_drain = max(0.0, float(self.config.get("storm_drain", 2.0) or 0.0))
+        env.storm_duration = max(0, self._int_config("storm_duration", 0))
         # v0.15.1: resource-kind weights are config knobs (gentler world: less toxic)
         weights = {
             "food": self.config.get("food_weight"),
@@ -245,11 +273,13 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                 vals = list((getattr(pbrain, "stm_values", {}) or {}).values())
                 if vals:
                     child.teach_inbox = max(-1.0, min(1.0, float(vals[0]) * frac))
-        # soften extinction pressure: parent keeps more energy (overlap of generations)
-        keep = float(getattr(self, "open_birth_energy_fraction", 0.35) or 0.35)
-        # EvolutionSystem already deducted; nudge parent energy upward slightly if very low
-        if parent.energy < 25 and parent.alive:
-            parent.energy += min(10.0, 25.0 - parent.energy) * keep
+        # v0.16: the v0.15 "low parent energy top-up" created energy from nothing
+        # only for organisms that had just reproduced -> a hidden reward. It is
+        # now opt-in (default off) so open mode stays pure physics.
+        if bool(self.config.get("open_parent_energy_topup", False)):
+            keep = float(getattr(self, "open_birth_energy_fraction", 0.35) or 0.35)
+            if parent.energy < 25 and parent.alive:
+                parent.energy += min(10.0, 25.0 - parent.energy) * keep
 
     def _signal_emit_meta(self, organism):
         signature = getattr(organism, "species_signature", None)
@@ -263,12 +293,19 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.env.organism_positions = [(organism.x, organism.y, organism.id) for organism in living]
         self.env.organism_energies = {organism.id: float(organism.energy) for organism in living}
         self.env.organism_by_id = {organism.id: organism for organism in living}
+        cells = {}
+        for organism in living:
+            cells.setdefault((organism.x, organism.y), []).append(organism.id)
+        self.env.organism_cells = cells
+        topology = self.env.topology
         self.env.social_radius = self.social_radius
         self.env.signal_emit_cost = self.signal_emit_cost
         self.env.signal_emit_threshold = self.signal_emit_threshold
         if getattr(self.env, "signals", None) is not None:
+            self.env.signals.topology = topology
             self.env.signals.tick(self.tick_count)
         if getattr(self.env, "traces", None) is not None:
+            self.env.traces.topology = topology
             self.env.traces.tick(self.tick_count)
 
     def inject_human_stimulus(self, value, x=None, y=None, duration=None, broadcast=False):
@@ -283,6 +320,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         if broadcast or (x is None and y is None):
             pulse = self.env.signals.broadcast_human(value, tick=self.tick_count, duration=duration)
         else:
+            x, y = self.env.normalize_pos((int(x if x is not None else 0), int(y if y is not None else 0)))
+            self.env.signals.topology = self.env.topology
             pulse = self.env.signals.emit(
                 int(x), int(y), value, tick=self.tick_count,
                 source_id="human", kind="human", duration=duration,
@@ -334,7 +373,13 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         self.era = 1
         self.rebirths = 0
         self.best_ever = None
-        self.env.spawn_resources(count=self._int_config("initial_resources", 40))
+        self.observation = ObservationRecorder(band=self._int_config("edge_band", 2))
+        if self.env.move_stats is not None:
+            self.env.move_stats = {"attempted": 0, "moved": 0, "edge_hit": 0, "blocked": 0}
+        if self._configure_ecology() is not None:
+            self.env.ecology.seed(self.env, self._int_config("initial_resources", 40))
+        else:
+            self.env.spawn_resources(count=self._int_config("initial_resources", 40))
         if getattr(self, "open_mode", False):
             self._open_initialize()
             return
@@ -384,7 +429,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             arch_origin=arch_origin,
             tick=self.tick_count,
         )
-        organism.x, organism.y = Physics.clamp_position((organism.x, organism.y), self.env.width, self.env.height)
+        organism.x, organism.y = self.env.normalize_pos((organism.x, organism.y))
         if self.mutation_self_adaptive:
             organism.mutation_rate = self._float_law("mutation_rate", 0.2)
         self.organisms.append(organism)
@@ -407,9 +452,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             organism.id = str(uuid.uuid4())[:8]
         organism.limits = self.limits
         organism.cognition.bind_limits(self.limits)
-        organism.x, organism.y = Physics.clamp_position(
-            (organism.x, organism.y), self.env.width, self.env.height
-        )
+        organism.x, organism.y = self.env.normalize_pos((organism.x, organism.y))
         organism.arch_origin = dict(organism.arch_origin or {})
         organism.arch_origin["transfer"] = {"tick": self.tick_count, "method": method}
         self.organisms.append(organism)
@@ -442,9 +485,12 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         if hasattr(self.env, "tick_world"):
             self.env.tick_world(self.tick_count)
 
-        interval = int(round(self._float_law("resource_spawn_interval", 10)))
-        if interval > 0 and self.tick_count % interval == 0:
-            self.env.spawn_resources(count=int(round(self._float_law("resource_spawn_rate", 5))))
+        if getattr(self.env, "ecology", None) is not None:
+            self.env.ecology.tick(self.env, self.tick_count)
+        else:
+            interval = int(round(self._float_law("resource_spawn_interval", 10)))
+            if interval > 0 and self.tick_count % interval == 0:
+                self.env.spawn_resources(count=int(round(self._float_law("resource_spawn_rate", 5))))
 
         new_organisms = []
         survivors = []
@@ -490,7 +536,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                 if error:
                     self._record_error(organism, Sandbox.summarise_error(error), context="reproduction")
                 elif child is not None:
-                    child.x, child.y = Physics.clamp_position((child.x, child.y), self.env.width, self.env.height)
+                    child.x, child.y = self.env.normalize_pos((child.x, child.y))
                     if open_mode:
                         self._open_natal_transfer(organism, child)
                     new_organisms.append(child)
@@ -537,10 +583,15 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         # floor refills the world with other species.
         self._handle_champions_after_step()
         self._maintain_diversity()
+        # v0.16: observation only — recorded after everything that could select
+        if getattr(self, "observation", None) is not None:
+            self.observation.observe(self)
         self.last_step_seconds = time.perf_counter() - started
 
     # ------------------------------------------------------------ reproduction
     def _multi_parent_reproduction(self, threshold, mutation_rate):
+        if getattr(self, "open_mode", False):
+            return  # v0.16 guard: open mode never uses diversity-biased mating or hybrid acceptance
         chance = self._float_law("multi_parent_chance", 0.25)
         if chance <= 0.0:
             return
@@ -563,7 +614,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                 for organism in fertile
                 if organism.id != parent_a.id
                 and organism.id not in used
-                and abs(organism.x - parent_a.x) + abs(organism.y - parent_a.y) <= radius
+                and self.env.topology.manhattan((organism.x, organism.y), (parent_a.x, parent_a.y)) <= radius
             ]
             if not mates:
                 continue
@@ -604,7 +655,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
 
             if outcome.get("accepted") and outcome.get("child") is not None:
                 child = outcome["child"]
-                child.x, child.y = Physics.clamp_position((child.x, child.y), self.env.width, self.env.height)
+                child.x, child.y = self.env.normalize_pos((child.x, child.y))
                 self.organisms.append(child)
                 self._register_birth(
                     child,
@@ -782,6 +833,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         }
 
     def _maintain_diversity(self):
+        if getattr(self, "open_mode", False):
+            return  # v0.16 guard: no artificial species floor in open mode
         if self.species_floor <= 0:
             return
         if len(self.species.alive()) >= self.species_floor:
@@ -901,6 +954,7 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             "tick_count": self.tick_count,
             "laws": self.laws.to_dict(),
             "environment": self.env.to_dict(),
+            "observation": self.observation.to_dict() if getattr(self, "observation", None) is not None else None,
             "organisms": [organism.to_dict() for organism in self.organisms],
             "dead_organisms": self.dead_organisms[-100:],
             "lineage_events": self.lineage_events[-200:],
@@ -935,6 +989,9 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         environment = data.get("environment")
         if isinstance(environment, dict):
             self.env.from_dict(environment)
+        if isinstance(data.get("observation"), dict):
+            self.observation = ObservationRecorder()
+            self.observation.load(data["observation"])
         if isinstance(data.get("traces"), dict):
             try:
                 if getattr(self.env, "traces", None) is None:

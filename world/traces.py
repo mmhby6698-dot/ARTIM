@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from world.physics import Physics
+from world.topology import Topology
 
 __all__ = ["TraceField"]
 
@@ -31,6 +32,8 @@ class TraceField:
         # (x, y) -> {value, strength, expires, source_id, born}
         self.marks: Dict[Tuple[int, int], Dict[str, Any]] = {}
         self.log: List[Dict[str, Any]] = []
+        # v0.16: world geometry (attached by the engine; None = legacy plane)
+        self.topology: Optional[Topology] = None
 
     def deposit(
         self,
@@ -93,8 +96,19 @@ class TraceField:
         nearest_dist = 1e9
         here_value = 0.0
         here_strength = 0.0
-        for (mx, my), mark in self.marks.items():
-            dist = Physics.distance((x, y), (mx, my))
+        topo = self.topology
+        if topo is not None:
+            marks = self.marks
+            candidates = []
+            for cell, dist in topo.cells_within(x, y, radius):
+                mark = marks.get(cell)
+                if mark is not None:
+                    candidates.append((cell, mark, dist))
+        else:
+            candidates = [
+                ((mx, my), mark, Physics.distance((x, y), (mx, my))) for (mx, my), mark in self.marks.items()
+            ]
+        for (mx, my), mark, dist in candidates:
             if dist > radius:
                 continue
             strength = float(mark.get("strength", 0.0) or 0.0)
@@ -116,8 +130,11 @@ class TraceField:
                 "mark_here_value": 0.0,
             }
         mx, my = int(nearest["x"]), int(nearest["y"])
-        dx = 0.0 if mx == x else (1.0 if mx > x else -1.0)
-        dy = 0.0 if my == y else (1.0 if my > y else -1.0)
+        if topo is not None:
+            dx, dy = topo.direction(x, y, mx, my)
+        else:
+            dx = 0.0 if mx == x else (1.0 if mx > x else -1.0)
+            dy = 0.0 if my == y else (1.0 if my > y else -1.0)
         return {
             "mark_value": float(nearest.get("value", 0.0) or 0.0),
             "mark_strength": float(nearest.get("strength", 0.0) or 0.0),

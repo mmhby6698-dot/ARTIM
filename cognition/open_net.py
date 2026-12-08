@@ -156,8 +156,8 @@ def _inputs_from_sensors(sensors: Dict[str, float]) -> Dict[str, float]:
         "i:visits": clamp(get("mem_visits_here") / 10.0, 0.0, 1.0),
         "i:phase": get("time_phase"),
         "i:age": clamp(get("age") / 500.0, 0.0, 1.0),
-        "i:x": clamp(get("x") / 50.0, 0.0, 1.0),
-        "i:y": clamp(get("y") / 50.0, 0.0, 1.0),
+        "i:x": clamp(get("x") / max(1.0, get("world_width", 50.0)), 0.0, 1.0),
+        "i:y": clamp(get("y") / max(1.0, get("world_height", 50.0)), 0.0, 1.0),
         "i:terrain_fertile": get("terrain_fertile"),
         "i:terrain_barren": get("terrain_barren"),
         "i:terrain_hazard": get("terrain_hazard"),
@@ -234,6 +234,12 @@ class OpenNetArchitecture(CognitiveArchitecture):
         self._last_pred: Dict[str, float] = {}
         self._pred_errors: Dict[str, float] = {"energy": 0.0, "food": 0.0}
         self._pred_err_mean = 0.0
+        # v0.16 observation-only instrumentation (never read by selection)
+        self._prev_actual: Dict[str, float] = {}
+        self._base_err_mean = 0.0
+        self._pred_ready = False
+        self.stm_reads_tick = 0
+        self.stm_writes_tick = 0
 
     # ------------------------------------------------------------ creation
     @classmethod
@@ -326,9 +332,17 @@ class OpenNetArchitecture(CognitiveArchitecture):
     def observe(self, sensors: Dict[str, float]) -> None:
         sensors = dict(sensors or {})
         # prediction error = mismatch between last tick's predict_* heads and reality
+        actual_e = clamp(sensors.get("energy_ratio", 0.0), 0.0, 3.0)
+        actual_f = clamp(sensors.get("resource_here", 0.0), 0.0, 1.0)
+        prev = getattr(self, "_prev_actual", None) or {}
+        self._pred_ready = bool(self._last_pred) and bool(prev)
+        if prev:
+            # naive persistence baseline: "next tick looks like this tick"
+            self._base_err_mean = 0.5 * (abs(prev.get("energy", 0.0) - actual_e) + abs(prev.get("food", 0.0) - actual_f))
+        else:
+            self._base_err_mean = 0.0
+        self._prev_actual = {"energy": actual_e, "food": actual_f}
         if self._last_pred:
-            actual_e = clamp(sensors.get("energy_ratio", 0.0), 0.0, 3.0)
-            actual_f = clamp(sensors.get("resource_here", 0.0), 0.0, 1.0)
             err_e = float(self._last_pred.get("energy", 0.0)) - actual_e
             err_f = float(self._last_pred.get("food", 0.0)) - actual_f
             self._pred_errors = {"energy": err_e, "food": err_f}
@@ -353,6 +367,9 @@ class OpenNetArchitecture(CognitiveArchitecture):
         new_state: Dict[str, float] = {}
         hidden = sorted(self.nodes, key=lambda nid: (self.nodes[nid].get("order", 0.5), nid))
         stm_ids = self._stm_ids()
+        stm_set = set(stm_ids)
+        reads = 0
+        writes = 0
         write_activity = 0.0
         for node_id in hidden + stm_ids + list(OUTPUT_IDS):
             self.consume_step(1)
@@ -372,7 +389,10 @@ class OpenNetArchitecture(CognitiveArchitecture):
                     source = self.stm_values[src]
                 else:
                     source = prev.get(src, 0.0)
-                total += weight * float(source or 0.0)
+                term = weight * float(source or 0.0)
+                if src in stm_set and abs(term) > 1e-3:
+                    reads += 1
+                total += term
             out = _act(act, total)
             if kind == "memory":
                 decay = float(self.nodes[node_id].get("decay", 0.8))
@@ -382,12 +402,16 @@ class OpenNetArchitecture(CognitiveArchitecture):
                 old = float(self.stm_values.get(node_id, 0.0))
                 out = decay * old + (1.0 - decay) * out
                 write_activity += abs(out - old)
+                if abs(out - old) > 1e-3:
+                    writes += 1
             values[node_id] = out
             new_state[node_id] = out
             if kind == "stm":
                 self.stm_values[node_id] = out
         self._state = new_state
         self._stm_write_activity = write_activity
+        self.stm_reads_tick = reads
+        self.stm_writes_tick = writes
         return {oid[2:]: values.get(oid, 0.0) for oid in OUTPUT_IDS}
 
     def decide(self) -> Action:
@@ -411,6 +435,8 @@ class OpenNetArchitecture(CognitiveArchitecture):
             "pred_err_energy": float(self._pred_errors.get("energy", 0.0)),
             "pred_err_food": float(self._pred_errors.get("food", 0.0)),
             "pred_err_mean": float(self._pred_err_mean),
+            "base_err_mean": float(getattr(self, "_base_err_mean", 0.0)),
+            "pred_ready": bool(getattr(self, "_pred_ready", False)),
             "pred_energy": float(self._last_pred.get("energy", 0.0)),
             "pred_food": float(self._last_pred.get("food", 0.0)),
         }
@@ -433,6 +459,9 @@ class OpenNetArchitecture(CognitiveArchitecture):
         self._last_pred = {}
         self._pred_errors = {"energy": 0.0, "food": 0.0}
         self._pred_err_mean = 0.0
+        self._prev_actual = {}
+        self._base_err_mean = 0.0
+        self._pred_ready = False
 
     def stm_stats(self) -> Dict[str, Any]:
         """Observation-only snapshot of the working-memory bank."""

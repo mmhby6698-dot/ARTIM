@@ -8,6 +8,33 @@ from god_mode.controller import GodController
 from multiverse.manager import MultiverseManager
 from security.sandbox import SecuritySandbox
 
+
+def wrapped_ring_centers(cx, cy, radius, width, height, wraps):
+    """Centres to draw a ring of ``radius`` cells at (cx, cy) on a torus.
+
+    On a torus a ring that crosses an edge re-appears on the opposite side, so
+    extra copies shifted by +-width / +-height are returned (the canvas clips
+    whatever falls outside). Bounded worlds return only the original centre.
+    """
+    centres = [(cx, cy)]
+    if not wraps:
+        return centres
+    xs = [0]
+    ys = [0]
+    if cx - radius < 0:
+        xs.append(width)
+    if cx + radius > width:
+        xs.append(-width)
+    if cy - radius < 0:
+        ys.append(height)
+    if cy + radius > height:
+        ys.append(-height)
+    for ox in xs:
+        for oy in ys:
+            if ox or oy:
+                centres.append((cx + ox, cy + oy))
+    return centres
+
 LOGGER = logging.getLogger(__name__)
 MAX_CONSECUTIVE_LOOP_ERRORS = 5
 
@@ -356,6 +383,16 @@ class BazoShoGUI:
                 py = pulse["y"] * h_scale
                 color = pulse.get("color") or ("#c0392b" if str(pulse.get("kind", "")).startswith("human") else "#7f8c8d")
                 self.canvas.create_oval(px, py, px + w_scale * 0.7, py + h_scale * 0.7, outline=color, width=2)
+                # v0.16: hearing range ring; on a torus it wraps across edges
+                radius = float(getattr(signals, "sense_radius", 0.0) or 0.0)
+                if radius > 0:
+                    cx, cy = pulse["x"] + 0.5, pulse["y"] + 0.5
+                    for rx, ry in wrapped_ring_centers(cx, cy, radius, env.width, env.height, env.topology.wraps):
+                        self.canvas.create_oval(
+                            (rx - radius) * w_scale, (ry - radius) * h_scale,
+                            (rx + radius) * w_scale, (ry + radius) * h_scale,
+                            outline=color, dash=(2, 3), tags=("signal_ring",),
+                        )
 
         for organism in self.engine.organisms:
             if not organism.alive:
@@ -465,7 +502,9 @@ class BazoShoGUI:
             "حافظهٔ کوتاه‌مدت (مشاهده): میانگین اسلات %.2f | با حافظه: %s | فعالیت %.3f | نوشتن %.3f\n"
             "—— مشاهده (بدون اثر روی انتخاب) ——\n"
             "خطای پیش‌بینی میانگین: %.3f | اثر: %s | علامت: %s | هل: %s | اشتراک: %s | آموزش: %s\n"
-            "سیگنال‌ها: %s (نرخ %.3f) | گونه‌های زنده: %s | ردپا روی زمین: %s"
+            "سیگنال‌ها: %s (نرخ %.3f) | گونه‌های زنده: %s | ردپا روی زمین: %s\n"
+            "جهان: %s | زمان روی لبه‌های سابق: %s%% (پایه %s%%) | تنوع گونه H=%s e^H=%s\n"
+            "حافظه: خواندن %s / نوشتن %s | خطای پیش‌بینی ÷ پایهٔ ساده: %s | پاسخ به سیگنال r=%s"
         ) % (
             engine.seed, current["era"], current["duration"], len(living), current["births"],
             current["max_lifespan"], current["mean_lifespan"], best_ever.get("lifespan", "—"),
@@ -477,6 +516,12 @@ class BazoShoGUI:
             int(obs.get("push_count", 0)), int(obs.get("share_count", 0)), int(obs.get("teach_count", 0)),
             int(obs.get("emit_count", 0)), float(obs.get("signal_rate", 0.0)),
             int(obs.get("species_alive", 0)), int(obs.get("trace_marks", 0)),
+            {"torus": "چنبره (بدون لبه)", "bounded": "بسته", "reflective": "بازتابی"}.get(
+                obs.get("topology", ""), obs.get("topology", "—")),
+            obs.get("edge_time_pct", "—"), obs.get("edge_baseline_pct", "—"),
+            obs.get("species_H", "—"), obs.get("species_eH", "—"),
+            obs.get("stm_reads", 0), obs.get("stm_writes", 0),
+            obs.get("pred_vs_baseline", "—"), obs.get("signal_response_r", "—"),
         ))
         tree = engine.open_species_tree_summary()
         self.lbl_open_tree.config(text=(
@@ -619,8 +664,7 @@ class BazoShoGUI:
     # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
         w_scale, h_scale, _vw, _vh = self._canvas_scale()
-        world_x = int(event.x / w_scale)
-        world_y = int(event.y / h_scale)
+        world_x, world_y = self.engine.env.normalize_pos((int(event.x / w_scale), int(event.y / h_scale)))
         if getattr(self, "_select_on_click", False):
             self._select_on_click = False
             picked = None
@@ -628,7 +672,7 @@ class BazoShoGUI:
             for organism in self.engine.organisms:
                 if not organism.alive:
                     continue
-                dist = abs(organism.x - world_x) + abs(organism.y - world_y)
+                dist = self.engine.env.topology.manhattan((organism.x, organism.y), (world_x, world_y))
                 if dist < best:
                     best = dist
                     picked = organism

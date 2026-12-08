@@ -170,38 +170,45 @@ class Organism:
         """Numeric observation handed to whatever architecture is installed."""
         radius = 5
         nearby = environment.get_nearby_resources((self.x, self.y), radius=radius)
+        topo = getattr(environment, "topology", None)
         nearest_pos = None
         nearest_dist = 999.0
         for position in nearby:
-            distance = Physics.distance((self.x, self.y), position)
+            if topo is not None:
+                distance = topo.distance((self.x, self.y), position)
+            else:
+                distance = Physics.distance((self.x, self.y), position)
             if distance < nearest_dist:
                 nearest_dist = distance
                 nearest_pos = position
 
         dx = dy = 0.0
         if nearest_pos is not None and nearest_dist > 0:
-            dx = (nearest_pos[0] - self.x) / max(1.0, abs(nearest_pos[0] - self.x))
-            dy = (nearest_pos[1] - self.y) / max(1.0, abs(nearest_pos[1] - self.y))
+            if topo is not None:
+                dx, dy = topo.direction(self.x, self.y, nearest_pos[0], nearest_pos[1])
+            else:
+                dx = (nearest_pos[0] - self.x) / max(1.0, abs(nearest_pos[0] - self.x))
+                dy = (nearest_pos[1] - self.y) / max(1.0, abs(nearest_pos[1] - self.y))
 
         here = (self.x, self.y)
         # v0.12: neighbours (other living organisms the world published this tick)
+        # v0.16: wrap-aware, read from the per-cell index when the world has one
         near_count = 0
         near_dist = 999.0
         near_dx = near_dy = 0.0
-        positions = getattr(environment, "organism_positions", None) or ()
+        near_id = None
         sense_radius = float(getattr(environment, "social_radius", 5) or 5)
-        for ox, oy, oid in positions:
-            if oid == self.id:
-                continue
-            distance = Physics.distance((self.x, self.y), (ox, oy))
-            if distance > sense_radius:
-                continue
+        for ox, oy, oid, distance in self._neighbors_within(environment, sense_radius):
             near_count += 1
             if distance < near_dist:
                 near_dist = distance
+                near_id = oid
                 if distance > 0:
-                    near_dx = (ox - self.x) / max(1.0, abs(ox - self.x))
-                    near_dy = (oy - self.y) / max(1.0, abs(oy - self.y))
+                    if topo is not None:
+                        near_dx, near_dy = topo.direction(self.x, self.y, ox, oy)
+                    else:
+                        near_dx = (ox - self.x) / max(1.0, abs(ox - self.x))
+                        near_dy = (oy - self.y) / max(1.0, abs(oy - self.y))
                 else:
                     near_dx = near_dy = 0.0
 
@@ -270,17 +277,9 @@ class Organism:
         # nearest neighbour energy difference (positive => neighbour richer)
         neighbor_delta = 0.0
         energies = getattr(environment, "organism_energies", None) or {}
-        if near_dist < 999.0:
-            for ox, oy, oid in positions:
-                if oid == self.id:
-                    continue
-                if abs(ox - self.x) + abs(oy - self.y) <= 1 or (
-                    Physics.distance((self.x, self.y), (ox, oy)) <= near_dist + 1e-9
-                    and Physics.distance((self.x, self.y), (ox, oy)) >= near_dist - 1e-9
-                ):
-                    other_e = float(energies.get(oid, self.energy))
-                    neighbor_delta = (other_e - float(self.energy)) / max(1.0, self.start_energy)
-                    break
+        if near_id is not None:
+            other_e = float(energies.get(near_id, self.energy))
+            neighbor_delta = (other_e - float(self.energy)) / max(1.0, self.start_energy)
         sensors["neighbor_energy_delta"] = max(-3.0, min(3.0, neighbor_delta))
         # day/night visibility: at night signals feel weaker (physics of the medium)
         if sensors["night"] > 0 and hasattr(environment, "night_intensity"):
@@ -298,6 +297,8 @@ class Organism:
         sensors.update(mark_sensors)
         sensors["carrying"] = 1.0 if float(getattr(self, "carrying_amount", 0.0) or 0.0) > 0 else 0.0
         sensors["teach_in"] = float(getattr(self, "teach_inbox", 0.0) or 0.0)
+        sensors["world_width"] = float(getattr(environment, "width", 50) or 50)
+        sensors["world_height"] = float(getattr(environment, "height", 50) or 50)
         # prediction errors filled by open_net.observe; placeholders for other brains
         sensors.setdefault("pred_err_energy", 0.0)
         sensors.setdefault("pred_err_food", 0.0)
@@ -325,6 +326,11 @@ class Organism:
         self.teach_inbox = 0.0
         action = self.cognition.decide()
         self.last_action = action
+        # v0.16 observation-only snapshot (signal-response stats); never read by selection
+        self.obs_prev_move = getattr(self, "obs_move", None)
+        self.obs_move = (0, 0) if action.rest else (int(action.move[0]), int(action.move[1]))
+        self.obs_signal = float(sensors.get("signal_strength", 0.0) or 0.0)
+        self.obs_human = float(sensors.get("human_strength", 0.0) or 0.0)
 
         energy_before = self.energy
         result = self.apply_action(action, environment)
@@ -370,15 +376,36 @@ class Organism:
         if isinstance(counts, dict):
             counts[kind] = int(counts.get(kind, 0) or 0) + 1
 
-    def _find_adjacent_neighbor(self, environment):
+    def _neighbors_within(self, environment, radius):
+        """Yield (x, y, id, distance) of other published organisms within radius."""
+        topo = getattr(environment, "topology", None)
+        cells = getattr(environment, "organism_cells", None)
+        me = self.id
+        if topo is not None and isinstance(cells, dict):
+            for cell, dist in topo.cells_within(self.x, self.y, radius):
+                ids = cells.get(cell)
+                if not ids:
+                    continue
+                for oid in ids:
+                    if oid != me:
+                        yield cell[0], cell[1], oid, dist
+            return
         positions = getattr(environment, "organism_positions", None) or ()
+        for ox, oy, oid in positions:
+            if oid == me:
+                continue
+            if topo is not None:
+                dist = topo.distance((self.x, self.y), (ox, oy))
+            else:
+                dist = Physics.distance((self.x, self.y), (ox, oy))
+            if dist <= radius:
+                yield ox, oy, oid, dist
+
+    def _find_adjacent_neighbor(self, environment):
         best = None
         best_dist = 1e9
-        for ox, oy, oid in positions:
-            if oid == self.id:
-                continue
-            dist = Physics.distance((self.x, self.y), (ox, oy))
-            if dist <= 1.01 and dist < best_dist:
+        for ox, oy, oid, dist in self._neighbors_within(environment, 1.01):
+            if dist < best_dist:
                 best_dist = dist
                 best = (ox, oy, oid, dist)
         return best
@@ -397,11 +424,28 @@ class Organism:
 
         blocked = False
         if not action.rest:
-            target = (self.x + action.move[0], self.y + action.move[1])
-            target = Physics.clamp_position(target, environment.width, environment.height)
+            move_x, move_y = int(action.move[0]), int(action.move[1])
+            topo = getattr(environment, "topology", None)
+            if topo is not None:
+                tx, ty, edge_hit = topo.step(self.x, self.y, move_x, move_y)
+            else:
+                tx, ty = Physics.clamp_position((self.x + move_x, self.y + move_y), environment.width, environment.height)
+                edge_hit = (tx, ty) != (self.x + move_x, self.y + move_y)
+            target = (tx, ty)
+            stats = getattr(environment, "move_stats", None)
+            if move_x or move_y:
+                if isinstance(stats, dict):
+                    stats["attempted"] = stats.get("attempted", 0) + 1
+                    if edge_hit:
+                        stats["edge_hit"] = stats.get("edge_hit", 0) + 1
+                self.edge_hits = int(getattr(self, "edge_hits", 0) or 0) + (1 if edge_hit else 0)
             if environment.is_blocked(target):
                 blocked = True
+                if isinstance(stats, dict) and (move_x or move_y):
+                    stats["blocked"] = stats.get("blocked", 0) + 1
             else:
+                if isinstance(stats, dict) and target != (self.x, self.y):
+                    stats["moved"] = stats.get("moved", 0) + 1
                 self.x, self.y = target
 
         here = (self.x, self.y)
@@ -475,11 +519,20 @@ class Organism:
                     if cost > 0:
                         self.energy -= cost
                     # displace away from pusher (or along mover intent)
-                    dx = 0 if ox == self.x else (1 if ox > self.x else -1)
-                    dy = 0 if oy == self.y else (1 if oy > self.y else -1)
+                    topo = getattr(environment, "topology", None)
+                    if topo is not None:
+                        fdx, fdy = topo.direction(self.x, self.y, ox, oy)
+                        dx, dy = int(fdx), int(fdy)
+                    else:
+                        dx = 0 if ox == self.x else (1 if ox > self.x else -1)
+                        dy = 0 if oy == self.y else (1 if oy > self.y else -1)
                     if action.move[0] or action.move[1]:
                         dx, dy = int(action.move[0]), int(action.move[1])
-                    target = Physics.clamp_position((other.x + dx, other.y + dy), environment.width, environment.height)
+                    if topo is not None:
+                        tx, ty, _hit = topo.step(other.x, other.y, dx, dy)
+                        target = (tx, ty)
+                    else:
+                        target = Physics.clamp_position((other.x + dx, other.y + dy), environment.width, environment.height)
                     if not environment.is_blocked(target):
                         other.x, other.y = target
                         # slight energy jostle (momentum cost on target too)
