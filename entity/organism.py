@@ -302,6 +302,10 @@ class Organism:
         # prediction errors filled by open_net.observe; placeholders for other brains
         sensors.setdefault("pred_err_energy", 0.0)
         sensors.setdefault("pred_err_food", 0.0)
+        # v0.17: a world may add raw extra channels (single_learner only)
+        extra = getattr(environment, "extra_sensors", None)
+        if callable(extra):
+            sensors.update(extra(self))
         return sensors
 
     def perceive_and_act(self, environment):
@@ -567,6 +571,11 @@ class Organism:
             self.carrying_kind = None
             self._note_body(environment, "drop")
             did_body = did_body or "dropped"
+
+        # v0.17: extra physical channels of the world (single_learner only)
+        extra_act = getattr(environment, "extra_actions", None)
+        if callable(extra_act):
+            extra_act(self, channels, action.move)
 
         # share energy with adjacent neighbour (symmetric capability; either side may give)
         if _chan("share") > body_threshold:
