@@ -1,3 +1,18 @@
+# Test log
+
+## 2.0.0-alpha.4 (single-organism only)
+
+`xvfb-run -a python -m unittest discover -s tests -t .`
+
+| Python | Result |
+|---|---|
+| 3.13 | Ran 249 tests, OK |
+| 3.8  | Ran 241 tests, OK (skipped=1: the GUI smoke class, because this machine's uv Python 3.8 Tk aborts the process when a Text/Entry widget is created under Xvfb; the test probes this in a child process) |
+
+Smoke run: 50 000 v2 ticks, no exception, never more than one organism (~12 s).
+
+Baseline before the removal (alpha.3): 425 tests OK on 3.13; the removed tests covered population, open mode, fission, species, multiverse, champions and the population GUI.
+
 # گزارش اجرای آزمون‌ها — نسخه‌های ۰.۲ تا ۰.۱۱
 
 ## محیط
