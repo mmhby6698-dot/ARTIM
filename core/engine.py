@@ -497,8 +497,12 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
         threshold = self._float_law("reproduction_energy_threshold", 150)
         mutation_rate = self._float_law("mutation_rate", 0.2)
         open_mode = getattr(self, "open_mode", False)
+        # v0.16.1: open mode defaults to physical fission (energy threshold, no brain gate)
+        physical_fission = open_mode and not bool(getattr(self, "open_brain_reproduce", False))
         if open_mode:
             mutation_rate = self._open_mutation_rate()
+            if physical_fission:
+                threshold = float(getattr(self, "open_fission_energy", 200) or 200)
 
         for organism in list(self.organisms):
             if not organism.alive:
@@ -517,12 +521,22 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
             if open_mode:
                 self._open_brain_tax(organism)
 
-            if (
-                organism.alive
-                and len(self.organisms) + len(new_organisms) < self.max_organisms
-                and EvolutionSystem.can_reproduce(organism, threshold)
-                and (not open_mode or self._open_may_reproduce(organism))
-            ):
+            room = len(self.organisms) + len(new_organisms) < self.max_organisms
+            may = EvolutionSystem.can_reproduce(organism, threshold)
+            if open_mode and not physical_fission:
+                may = may and self._open_may_reproduce(organism)
+            # physical fission: brain gate is intentionally ignored (pure energy physics)
+            if organism.alive and room and may:
+                energy_cost = 75
+                child_energy = 75
+                method = "mutation"
+                if physical_fission:
+                    # half/half split of the parent's current energy (conserved)
+                    frac = float(getattr(self, "open_fission_child_fraction", 0.5) or 0.5)
+                    total = float(organism.energy)
+                    child_energy = max(1.0, total * frac)
+                    energy_cost = child_energy
+                    method = "fission"
                 child, error = Sandbox.execute_safely(
                     EvolutionSystem.reproduce,
                     organism,
@@ -530,6 +544,8 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                     limits=self.limits,
                     rng=self.rng,
                     threshold=threshold,
+                    energy_cost=energy_cost,
+                    child_energy=child_energy,
                     tick=self.tick_count,
                     adaptation=self._adaptation(),
                 )
@@ -539,13 +555,18 @@ class SimulationEngine(ChampionMixin, OpenEvolutionMixin):
                     child.x, child.y = self.env.normalize_pos((child.x, child.y))
                     if open_mode:
                         self._open_natal_transfer(organism, child)
+                        if physical_fission:
+                            self.open_fission_count = int(getattr(self, "open_fission_count", 0) or 0) + 1
+                            counts = getattr(self.env, "action_counts", None)
+                            if isinstance(counts, dict):
+                                counts["fission"] = int(counts.get("fission", 0) or 0) + 1
                     new_organisms.append(child)
-                    self._register_birth(child, parents=[organism.id], method="mutation")
+                    self._register_birth(child, parents=[organism.id], method=method)
                     self.lineage_events.append(
                         {
                             "tick": self.tick_count,
                             "event": "birth",
-                            "method": "mutation",
+                            "method": method,
                             "parent_id": organism.id,
                             "child_id": child.id,
                             "generation": child.generation,

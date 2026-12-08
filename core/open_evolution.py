@@ -88,7 +88,20 @@ class OpenEvolutionMixin:
         if self.open_mode and self.open_brain_cost <= 0 and bool(cfg.get("rich_world", True)):
             # tiny structural cost so large brains are not free (physics, not a score)
             self.open_brain_cost = max(0.0, float(cfg.get("rich_brain_cost", 0.05) or 0.0))
-        self.open_reproduce_gate = bool(cfg.get("open_reproduce_gate", True))
+        # v0.16.1: physical fission is the open-mode default. The brain's
+        # ``reproduce`` output is only consulted when ``open_brain_reproduce``
+        # is true (legacy gate). ``open_reproduce_gate`` remains as an alias.
+        if "open_brain_reproduce" in cfg:
+            self.open_reproduce_gate = bool(cfg.get("open_brain_reproduce"))
+        elif self.open_mode:
+            self.open_reproduce_gate = bool(cfg.get("open_reproduce_gate", False))
+        else:
+            self.open_reproduce_gate = bool(cfg.get("open_reproduce_gate", True))
+        self.open_brain_reproduce = bool(self.open_reproduce_gate)
+        self.open_fission_energy = max(1.0, float(cfg.get("open_fission_energy", 200) or 200))
+        frac = float(cfg.get("open_fission_child_fraction", 0.5) or 0.5)
+        self.open_fission_child_fraction = min(0.9, max(0.1, frac))
+        self.open_fission_count = 0
         self.open_species_threshold = float(cfg.get("open_species_threshold", 4.0))
         self.open_founder_connections = max(0, self._int_config("open_founder_connections", 2))
         self.open_era_stats: List[Dict[str, Any]] = []
@@ -378,6 +391,8 @@ class OpenEvolutionMixin:
             "pickup_count": int(counts.get("pickup", 0) or 0),
             "drop_count": int(counts.get("drop", 0) or 0),
             "emit_count": emits,
+            "fission_count": int(getattr(self, "open_fission_count", 0) or 0),
+            "birth_count": int(getattr(self._open_era, "births", 0) or 0) if getattr(self, "_open_era", None) else 0,
             "signal_rate": round(emits / float(tick), 4),
             "mark_rate": round(marks / float(tick), 4),
             "mean_stm_size": mem.get("mean_stm_size", 0.0),

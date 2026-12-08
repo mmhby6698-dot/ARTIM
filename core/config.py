@@ -66,6 +66,10 @@ DEFAULT_CONFIG = {
     "open_reseed_strategy": "longest",
     "open_brain_cost": 0.0,
     "open_reproduce_gate": True,
+    # v0.16.1 physical fission (open mode): brain gate off by default
+    "open_brain_reproduce": False,
+    "open_fission_energy": 200,
+    "open_fission_child_fraction": 0.5,
     "open_species_threshold": 4.0,
     "open_founder_connections": 2,
     "open_world_laws": {},
