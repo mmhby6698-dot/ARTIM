@@ -22,18 +22,28 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-HEADS = (("move", 4), ("interact", 3), ("symbol", 9))
+# v2.0.0-alpha.2: the symbol choice is factored into "emit or not" (2) and "which" (8),
+# so maximum entropy means 50 % emitting instead of 8/9 (no built-in push to emit).
+HEADS = (("move", 4), ("interact", 3), ("emit", 2), ("symbol", 8))
+EMIT_HEAD = 2
 N_ACT = sum(n for _, n in HEADS)
 
 GENOME_DEFAULTS: Dict[str, Any] = {
-    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 8,
+    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 16,
+    # v2.0.0-alpha.2 retention (generic plasticity rules, all configurable)
+    "symbol_none_bias": 1.0,        # init only: P(emit) ~0.27 at birth, learnable either way
+    "consolidation_rate": 0.0002,   # slow anchor: running mean, then EMA (per update)
+    "consolidation_pull": 0.0,      # opt-in pull toward the slow anchor (0.02 hurt the agent, see docs)
+    "replay_size": 64, "replay_k": 1, "replay_weight": 0.5,  # critic + world-model replay
+    "lr_decay_updates": 50000, "lr_min_frac": 0.25,          # lr schedule
+    "entropy_floor": 0.3, "entropy_boost": 5.0,              # keeps policies from collapsing
     "entropy": 0.01, "value_coef": 0.5, "wm_coef": 1.0, "curiosity": 0.05,
     "curiosity_cap": 1.0, "curiosity_mode": "error", "grad_clip": 1.0,
     "eye_rays": 7, "eye_fov": 1.6, "eye_range": 8,
 }
 GENOME_BOUNDS: Dict[str, Any] = {
     "hidden": (8, 128), "wm_hidden": (8, 128), "lr": (1e-4, 1e-2), "gamma": (0.8, 0.995),
-    "window": (4, 16), "entropy": (1e-4, 0.05), "curiosity": (0.0, 0.5),
+    "window": (4, 32), "entropy": (1e-4, 0.05), "curiosity": (0.0, 0.5),
     "eye_rays": (3, 15), "eye_fov": (0.5, 3.0), "eye_range": (3, 16),
 }
 
@@ -91,6 +101,10 @@ class V2Brain:
             # neutral init: zero logits => uniform policy (no built-in preference)
             self.p["W_" + name] = np.zeros((n, H))
             self.p["b_" + name] = np.zeros(n)
+        # v2.0.0-alpha.2: "no symbol" starts more likely (an initial bias, not a rule)
+        self.p["b_emit"][0] = float(g.get("symbol_none_bias", 0.0) or 0.0)
+        self.slow = {k: v.copy() for k, v in self.p.items()} if float(g.get("consolidation_rate", 0) or 0) > 0 else None
+        self.replay: List[Any] = []
         self.adam_m = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_v = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_t = 0
@@ -129,13 +143,20 @@ class V2Brain:
     def action_vector(actions) -> np.ndarray:
         v = np.zeros(N_ACT)
         off = 0
-        for (name, n), a in zip(HEADS, actions):
-            v[off + int(a)] = 1.0
+        for k, ((name, n), a) in enumerate(zip(HEADS, actions)):
+            if not (name == "symbol" and int(actions[EMIT_HEAD]) == 0):
+                v[off + int(a)] = 1.0
             off += n
         return v
 
+    @staticmethod
+    def world_action(actions) -> tuple:
+        """Encode (move, interact, emit, which) as the world's (move, interact, symbol 0..8)."""
+        move, interact, emit, which = (int(a) for a in actions)
+        return move, interact, (1 + which) if emit else 0
+
     def act(self, x) -> tuple:
-        """Sample (move, interact, symbol) for observation ``x``; learn on the way."""
+        """Sample (move, interact, symbol 0..8) for observation ``x``; learn on the way."""
         x = np.asarray(x, dtype=float)
         if self.buffer and self.buffer[-1]["next_x"] is None:
             self._close_transition(x)
@@ -162,7 +183,7 @@ class V2Brain:
         self._last_x = x
         self.h = h
         self.a_prev = a_vec
-        return tuple(actions)
+        return self.world_action(actions)
 
     def _close_transition(self, next_x) -> None:
         tr = self.buffer[-1]
@@ -210,8 +231,10 @@ class V2Brain:
             out[t] = G
         return out
 
-    def loss_and_grads(self, window, h0, returns, adv=None):
-        """Loss of one window and its exact gradient (truncated BPTT)."""
+    def loss_and_grads(self, window, h0, returns, adv=None, policy_coef: float = 1.0):
+        """Loss of one window and its exact gradient (truncated BPTT).
+
+        ``policy_coef`` 0 trains only critic + world model (used for replay)."""
         p, g = self.p, self.genome
         T = len(window)
         beta, cv, cm = float(g["entropy"]), float(g["value_coef"]), float(g["wm_coef"])
@@ -232,15 +255,20 @@ class V2Brain:
             h, h_prev = hs[t + 1], hs[t]
             dh = np.zeros(self.H)
             for (name, n), a in zip(HEADS, tr["a"]):
+                if name == "symbol" and tr["a"][EMIT_HEAD] == 0:
+                    continue  # no symbol was sent: the "which" head took no action
                 logits = p["W_" + name].dot(h) + p["b_" + name]
                 pr = _softmax(logits)
                 logp = np.log(pr + 1e-12)
                 ent = -float(np.sum(pr * logp))
-                loss += (-adv[t] * logp[a] - beta * ent) / T
+                if not policy_coef:
+                    continue
+                bh = beta * (float(g["entropy_boost"]) if ent < float(g["entropy_floor"]) * math.log(n) else 1.0)
+                loss += policy_coef * (-adv[t] * logp[a] - bh * ent) / T
                 dl = adv[t] * pr
                 dl[a] -= adv[t]
-                dl += beta * pr * (logp + ent)
-                dl /= T
+                dl += bh * pr * (logp + ent)
+                dl *= policy_coef / T
                 grads["W_" + name] += np.outer(dl, h)
                 grads["b_" + name] += dl
                 dh += p["W_" + name].T.dot(dl)
@@ -268,35 +296,72 @@ class V2Brain:
             dh_next = p["Wh"].T.dot(dz)
         return loss, grads
 
+    def current_lr(self) -> float:
+        g = self.genome
+        decay = float(g.get("lr_decay_updates", 0) or 0)
+        frac = 1.0 if decay <= 0 else max(float(g.get("lr_min_frac", 0.0)), 1.0 / (1.0 + self.updates / decay))
+        return float(g["lr"]) * frac
+
     def update(self, window, h0, bootstrap: float) -> float:
         if not window:
             return 0.0
+        g = self.genome
         rets = self.returns(window, bootstrap)
         loss, grads = self.loss_and_grads(window, h0, rets)
+        # replay of recent sequences: critic + world model only (on-policy actor stays honest)
+        k = int(g.get("replay_k", 0) or 0)
+        if k > 0 and self.replay:
+            wgt = float(g.get("replay_weight", 0.5))
+            for _ in range(k):
+                old_win, old_h0, old_boot = self.replay[self.rng.randint(len(self.replay))]
+                _l, rg = self.loss_and_grads(old_win, old_h0, self.returns(old_win, old_boot), policy_coef=0.0)
+                for key, gr in rg.items():
+                    grads[key] += wgt * gr
+        size = int(g.get("replay_size", 0) or 0)
+        if size > 0:
+            self.replay.append((list(window), np.array(h0), float(bootstrap)))
+            if len(self.replay) > size:
+                del self.replay[0]
         norm = math.sqrt(sum(float(np.sum(gr * gr)) for gr in grads.values()))
-        clip = float(self.genome["grad_clip"])
+        clip = float(g["grad_clip"])
         scale = clip / norm if norm > clip else 1.0
         self.adam_t += 1
-        lr = float(self.genome["lr"])
+        lr = self.current_lr()
         b1, b2 = 0.9, 0.999
         c1 = 1.0 - b1 ** self.adam_t
         c2 = 1.0 - b2 ** self.adam_t
-        for k, gr in grads.items():
+        for key, gr in grads.items():
             gr = gr * scale
-            m = self.adam_m[k]
-            v = self.adam_v[k]
+            m = self.adam_m[key]
+            v = self.adam_v[key]
             m *= b1
             m += (1 - b1) * gr
             v *= b2
             v += (1 - b2) * gr * gr
-            self.p[k] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
+            self.p[key] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
         self.updates += 1
+        self.consolidate()
         return float(loss)
+
+    def consolidate(self) -> None:
+        """Slow anchor = EMA of the weights; fast weights relax toward it."""
+        if self.slow is None:
+            return
+        # running mean of the weights at first, then an EMA (time constant 1/rate updates);
+        # this keeps the anchor from lagging behind at the random initial weights
+        a = max(float(self.genome.get("consolidation_rate", 0.0)), 1.0 / (self.updates + 1.0))
+        b = float(self.genome.get("consolidation_pull", 0.0))
+        for key, w in self.p.items():
+            s_ = self.slow[key]
+            s_ += a * (w - s_)
+            if b:
+                w += b * (s_ - w)
 
     # --------------------------------------------------------- persist
     def to_dict(self) -> Dict[str, Any]:
         return {"genome": dict(self.genome), "obs_dim": self.obs_dim, "learning": self.learning,
-                "params": {k: v.tolist() for k, v in self.p.items()}, "updates": self.updates}
+                "params": {k: v.tolist() for k, v in self.p.items()}, "updates": self.updates,
+                "slow": {k: v.tolist() for k, v in self.slow.items()} if self.slow is not None else None}
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], seed: Optional[int] = None) -> "V2Brain":
@@ -305,6 +370,10 @@ class V2Brain:
             if k in brain.p and np.shape(v) == brain.p[k].shape:
                 brain.p[k] = np.array(v, dtype=float)
         brain.updates = int(data.get("updates", 0))
+        if data.get("slow") and brain.slow is not None:
+            for k, v in data["slow"].items():
+                if k in brain.slow and np.shape(v) == brain.slow[k].shape:
+                    brain.slow[k] = np.array(v, dtype=float)
         return brain
 
     def clone_weights(self, seed: Optional[int] = None) -> "V2Brain":
@@ -315,4 +384,6 @@ class V2Brain:
         other.adam_v = {k: v.copy() for k, v in self.adam_v.items()}
         other.adam_t = self.adam_t
         other.updates = self.updates
+        other.slow = {k: v.copy() for k, v in self.slow.items()} if self.slow is not None else None
+        other.replay = list(self.replay)
         return other

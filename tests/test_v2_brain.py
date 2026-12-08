@@ -9,7 +9,7 @@ except ImportError:  # pragma: no cover - v2 needs numpy
     np = None
 
 if np is not None:
-    from cognition.v2.brain import V2Brain
+    from cognition.v2.brain import N_ACT, V2Brain
 
 
 @unittest.skipIf(np is None, "numpy not installed")
@@ -19,9 +19,9 @@ class V2BrainTests(unittest.TestCase):
         rs = np.random.RandomState(2)
         for k in b.p:
             b.p[k] = b.p[k] + rs.randn(*b.p[k].shape) * 0.3
-        win, ap = [], np.zeros(16)
+        win, ap = [], np.zeros(N_ACT)
         for t in range(4):
-            a = (rs.randint(4), rs.randint(3), rs.randint(9))
+            a = (rs.randint(4), rs.randint(3), rs.randint(2), rs.randint(8))
             av = b.action_vector(a)
             win.append({"x": rs.randn(6), "a_prev": ap, "a": a, "a_vec": av, "r": rs.randn(),
                         "done": False, "next_x": rs.randn(6)})
@@ -50,7 +50,7 @@ class V2BrainTests(unittest.TestCase):
             for s in range(5):
                 b.act(eye[s])
                 b.observe(1.0 if s == 4 else 0.0, s == 4)
-        h = b._core(eye[0], np.zeros(b.H), np.zeros(16))
+        h = b._core(eye[0], np.zeros(b.H), np.zeros(N_ACT))
         v0 = float(b.p["wv"].dot(h) + b.p["bv"][0])
         self.assertAlmostEqual(v0, 0.9 ** 4, delta=0.15)
 

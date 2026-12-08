@@ -35,7 +35,7 @@ def eats(learning, ticks=20000, seed=11):
 
 class V2WorldTests(unittest.TestCase):
     def test_symbols_are_sensed_and_emitted(self):
-        w = V2World({"v2_size": 16}, seed=1)
+        w = V2World({"v2_size": 16, "v2_symbol_ticks": 5}, seed=1)
         dim = w.obs_dim(7)
         self.assertEqual(len(w.observe(7)), dim)
         sym_at = 4 * 7 + 3 + 3 + 1 + 1 + 3
@@ -94,7 +94,8 @@ class V2WorldTests(unittest.TestCase):
 
     @unittest.skipIf(np is None, "numpy not installed")
     def test_curriculum_advances_automatically(self):
-        r = V2Runner({"v2_size": 16, "v2_start_energy": 3.0, "v2_advance_window": 2, "v2_advance_lifespan": 5}, seed=5)
+        r = V2Runner({"v2_size": 16, "v2_start_energy": 3.0, "v2_advance_window": 2, "v2_advance_lifespan": 5,
+                      "v2_advance_min_ticks": 0, "v2_regress": False}, seed=5)
         for _ in range(3000):
             r.step()
             if r.world.level >= 2:
