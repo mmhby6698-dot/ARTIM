@@ -134,6 +134,19 @@ class V2Runner:
         self.level_start_life = self.life + 1
         self.level_history.append({"tick": self.tick, "level": self.world.level, "life": self.life, "reason": reason})
 
+    # -------------------------------------------------------- brain files
+    def save_brain(self, path: Optional[str] = None) -> str:
+        """Save the learned brain (versioned .npz, atomic). See ``core/brain_io.py``."""
+        from core import brain_io
+
+        return brain_io.save_manual(self, path)
+
+    def load_brain(self, path: str, restore_level: bool = True):
+        """Load a brain file (migrating / partially loading if needed); returns the report."""
+        from core import brain_io
+
+        return brain_io.load_into_runner(self, path, restore_level=restore_level)
+
     # -------------------------------------------------------- stats
     def stats(self) -> Dict[str, Any]:
         b = self.brain

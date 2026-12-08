@@ -1,1 +1,0 @@
-# Entity module for BazoSho
