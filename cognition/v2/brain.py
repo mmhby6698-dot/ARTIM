@@ -26,14 +26,21 @@ HEADS = (("move", 4), ("interact", 3), ("symbol", 9))
 N_ACT = sum(n for _, n in HEADS)
 
 GENOME_DEFAULTS: Dict[str, Any] = {
-    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 8,
+    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 16,
+    # v2.0.0-alpha.2 retention (generic plasticity rules, all configurable)
+    "symbol_none_bias": 3.0,        # init only: emitting starts rare, learnable either way
+    "consolidation_rate": 0.0002,   # slow anchor: running mean, then EMA (per update)
+    "consolidation_pull": 0.02,     # fast weights are pulled toward the slow anchor
+    "replay_size": 64, "replay_k": 1, "replay_weight": 0.5,  # critic + world-model replay
+    "lr_decay_updates": 50000, "lr_min_frac": 0.25,          # lr schedule
+    "entropy_floor": 0.3, "entropy_boost": 5.0,              # keeps policies from collapsing
     "entropy": 0.01, "value_coef": 0.5, "wm_coef": 1.0, "curiosity": 0.05,
     "curiosity_cap": 1.0, "curiosity_mode": "error", "grad_clip": 1.0,
     "eye_rays": 7, "eye_fov": 1.6, "eye_range": 8,
 }
 GENOME_BOUNDS: Dict[str, Any] = {
     "hidden": (8, 128), "wm_hidden": (8, 128), "lr": (1e-4, 1e-2), "gamma": (0.8, 0.995),
-    "window": (4, 16), "entropy": (1e-4, 0.05), "curiosity": (0.0, 0.5),
+    "window": (4, 32), "entropy": (1e-4, 0.05), "curiosity": (0.0, 0.5),
     "eye_rays": (3, 15), "eye_fov": (0.5, 3.0), "eye_range": (3, 16),
 }
 
@@ -91,6 +98,10 @@ class V2Brain:
             # neutral init: zero logits => uniform policy (no built-in preference)
             self.p["W_" + name] = np.zeros((n, H))
             self.p["b_" + name] = np.zeros(n)
+        # v2.0.0-alpha.2: the "none" symbol starts more likely (an initial bias, not a rule)
+        self.p["b_symbol"][0] = float(g.get("symbol_none_bias", 0.0) or 0.0)
+        self.slow = {k: v.copy() for k, v in self.p.items()} if float(g.get("consolidation_rate", 0) or 0) > 0 else None
+        self.replay: List[Any] = []
         self.adam_m = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_v = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_t = 0
@@ -210,8 +221,10 @@ class V2Brain:
             out[t] = G
         return out
 
-    def loss_and_grads(self, window, h0, returns, adv=None):
-        """Loss of one window and its exact gradient (truncated BPTT)."""
+    def loss_and_grads(self, window, h0, returns, adv=None, policy_coef: float = 1.0):
+        """Loss of one window and its exact gradient (truncated BPTT).
+
+        ``policy_coef`` 0 trains only critic + world model (used for replay)."""
         p, g = self.p, self.genome
         T = len(window)
         beta, cv, cm = float(g["entropy"]), float(g["value_coef"]), float(g["wm_coef"])
@@ -236,11 +249,14 @@ class V2Brain:
                 pr = _softmax(logits)
                 logp = np.log(pr + 1e-12)
                 ent = -float(np.sum(pr * logp))
-                loss += (-adv[t] * logp[a] - beta * ent) / T
+                if not policy_coef:
+                    continue
+                bh = beta * (float(g["entropy_boost"]) if ent < float(g["entropy_floor"]) * math.log(n) else 1.0)
+                loss += policy_coef * (-adv[t] * logp[a] - bh * ent) / T
                 dl = adv[t] * pr
                 dl[a] -= adv[t]
-                dl += beta * pr * (logp + ent)
-                dl /= T
+                dl += bh * pr * (logp + ent)
+                dl *= policy_coef / T
                 grads["W_" + name] += np.outer(dl, h)
                 grads["b_" + name] += dl
                 dh += p["W_" + name].T.dot(dl)
@@ -268,35 +284,72 @@ class V2Brain:
             dh_next = p["Wh"].T.dot(dz)
         return loss, grads
 
+    def current_lr(self) -> float:
+        g = self.genome
+        decay = float(g.get("lr_decay_updates", 0) or 0)
+        frac = 1.0 if decay <= 0 else max(float(g.get("lr_min_frac", 0.0)), 1.0 / (1.0 + self.updates / decay))
+        return float(g["lr"]) * frac
+
     def update(self, window, h0, bootstrap: float) -> float:
         if not window:
             return 0.0
+        g = self.genome
         rets = self.returns(window, bootstrap)
         loss, grads = self.loss_and_grads(window, h0, rets)
+        # replay of recent sequences: critic + world model only (on-policy actor stays honest)
+        k = int(g.get("replay_k", 0) or 0)
+        if k > 0 and self.replay:
+            wgt = float(g.get("replay_weight", 0.5))
+            for _ in range(k):
+                old_win, old_h0, old_boot = self.replay[self.rng.randint(len(self.replay))]
+                _l, rg = self.loss_and_grads(old_win, old_h0, self.returns(old_win, old_boot), policy_coef=0.0)
+                for key, gr in rg.items():
+                    grads[key] += wgt * gr
+        size = int(g.get("replay_size", 0) or 0)
+        if size > 0:
+            self.replay.append((list(window), np.array(h0), float(bootstrap)))
+            if len(self.replay) > size:
+                del self.replay[0]
         norm = math.sqrt(sum(float(np.sum(gr * gr)) for gr in grads.values()))
-        clip = float(self.genome["grad_clip"])
+        clip = float(g["grad_clip"])
         scale = clip / norm if norm > clip else 1.0
         self.adam_t += 1
-        lr = float(self.genome["lr"])
+        lr = self.current_lr()
         b1, b2 = 0.9, 0.999
         c1 = 1.0 - b1 ** self.adam_t
         c2 = 1.0 - b2 ** self.adam_t
-        for k, gr in grads.items():
+        for key, gr in grads.items():
             gr = gr * scale
-            m = self.adam_m[k]
-            v = self.adam_v[k]
+            m = self.adam_m[key]
+            v = self.adam_v[key]
             m *= b1
             m += (1 - b1) * gr
             v *= b2
             v += (1 - b2) * gr * gr
-            self.p[k] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
+            self.p[key] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
         self.updates += 1
+        self.consolidate()
         return float(loss)
+
+    def consolidate(self) -> None:
+        """Slow anchor = EMA of the weights; fast weights relax toward it."""
+        if self.slow is None:
+            return
+        # running mean of the weights at first, then an EMA (time constant 1/rate updates);
+        # this keeps the anchor from lagging behind at the random initial weights
+        a = max(float(self.genome.get("consolidation_rate", 0.0)), 1.0 / (self.updates + 1.0))
+        b = float(self.genome.get("consolidation_pull", 0.0))
+        for key, w in self.p.items():
+            s_ = self.slow[key]
+            s_ += a * (w - s_)
+            if b:
+                w += b * (s_ - w)
 
     # --------------------------------------------------------- persist
     def to_dict(self) -> Dict[str, Any]:
         return {"genome": dict(self.genome), "obs_dim": self.obs_dim, "learning": self.learning,
-                "params": {k: v.tolist() for k, v in self.p.items()}, "updates": self.updates}
+                "params": {k: v.tolist() for k, v in self.p.items()}, "updates": self.updates,
+                "slow": {k: v.tolist() for k, v in self.slow.items()} if self.slow is not None else None}
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], seed: Optional[int] = None) -> "V2Brain":
@@ -305,6 +358,10 @@ class V2Brain:
             if k in brain.p and np.shape(v) == brain.p[k].shape:
                 brain.p[k] = np.array(v, dtype=float)
         brain.updates = int(data.get("updates", 0))
+        if data.get("slow") and brain.slow is not None:
+            for k, v in data["slow"].items():
+                if k in brain.slow and np.shape(v) == brain.slow[k].shape:
+                    brain.slow[k] = np.array(v, dtype=float)
         return brain
 
     def clone_weights(self, seed: Optional[int] = None) -> "V2Brain":
@@ -315,4 +372,6 @@ class V2Brain:
         other.adam_v = {k: v.copy() for k, v in self.adam_v.items()}
         other.adam_t = self.adam_t
         other.updates = self.updates
+        other.slow = {k: v.copy() for k, v in self.slow.items()} if self.slow is not None else None
+        other.replay = list(self.replay)
         return other

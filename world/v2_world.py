@@ -30,13 +30,17 @@ MAX_LEVEL = 4
 V2_WORLD_DEFAULTS: Dict[str, Any] = {
     "v2_size": 48, "v2_food_density": 0.04, "v2_food_energy": 20.0, "v2_toxic_fraction": 0.3,
     "v2_toxic_damage": 15.0, "v2_base_drain": 0.3, "v2_move_cost": 0.1, "v2_turn_cost": 0.02,
-    "v2_emit_cost": 0.05, "v2_start_energy": 100.0, "v2_max_energy": 200.0, "v2_patches": 6,
+    "v2_emit_cost": 0.5, "v2_start_energy": 100.0, "v2_max_energy": 200.0, "v2_patches": 6,
     "v2_day_length": 300, "v2_predators": 2, "v2_predator_drain": 5.0, "v2_predator_radius": 5,
     "v2_predator_approach": 0.6, "v2_block_density": 0.04, "v2_storm_period": 400,
     "v2_storm_length": 60, "v2_storm_drain": 0.5, "v2_seed_interval": 30, "v2_plant_delay": 80,
-    "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 5,
+    "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 60,
     "v2_reward_scale": 10.0, "v2_death_penalty": -1.0, "v2_level": 0,
-    "v2_advance_window": 5, "v2_advance_lifespan": 600, "v2_auto_advance": True,
+    # v2.0.0-alpha.2 stricter curriculum (world rule): N consecutive long lives at this level,
+    # a minimum time at the level, or one sustained life; regress if lifespan collapses.
+    "v2_advance_window": 10, "v2_advance_lifespan": 2000, "v2_auto_advance": True,
+    "v2_advance_min_ticks": 50000, "v2_advance_sustain": 60000,
+    "v2_regress": True, "v2_regress_window": 8, "v2_regress_lifespan": 300,
 }
 
 
@@ -245,7 +249,8 @@ class V2World:
             obs.extend((dx / half, dy / half, 1.0))
         sym = [0.0] * N_SYMBOLS
         if self.human_symbol is not None and self.human_symbol_left > 0:
-            sym[self.human_symbol] = 1.0
+            # decaying one-hot trace of the last human symbol
+            sym[self.human_symbol] = self.human_symbol_left / float(max(1, int(self.cfg["v2_symbol_ticks"])))
         obs.extend(sym)
         obs.append(0.0 if self.is_night() else 1.0)
         obs.append(1.0 if self.storm() else 0.0)

@@ -43,6 +43,8 @@ class V2Runner:
         self.max_level = self.world.level
         self.level_history: List[Dict[str, Any]] = [{"tick": 0, "level": self.world.level, "life": 1}]
         self.tick = 0
+        self.level_start_tick = 0
+        self.level_start_life = 1
         self._life = self._life_start()
         self.last_step_seconds = 0.0
 
@@ -74,6 +76,8 @@ class V2Runner:
         cur["n"] += 1
         if died:
             self._end_life()
+        elif self.tick % 1000 == 0:
+            self._curriculum(sustain_only=True)
         self.last_step_seconds = time.perf_counter() - t0
         return reward
 
@@ -101,20 +105,34 @@ class V2Runner:
         self.life += 1
         self._life = self._life_start()
 
-    def _curriculum(self) -> None:
-        """World rule: lifespan stable/high over a window of lives -> next level."""
+    def _curriculum(self, sustain_only: bool = False) -> None:
+        """World rule (no reward): advance after a long stable window, regress on collapse."""
         w = self.world
-        if not w.cfg["v2_auto_advance"] or w.level >= MAX_LEVEL:
+        c = w.cfg
+        if not c["v2_auto_advance"]:
             return
-        k = int(w.cfg["v2_advance_window"])
-        recent = [r for r in self.lives[-k:] if r["level"] == w.level]
-        if len(recent) >= k and min(r["lifespan"] for r in recent) >= int(w.cfg["v2_advance_lifespan"]):
-            self.set_level(w.level + 1)
+        recent = [r for r in self.lives if r["level"] == w.level and r["life"] >= self.level_start_life]
+        at_level = self.tick - self.level_start_tick
+        if w.level < MAX_LEVEL and at_level >= int(c["v2_advance_min_ticks"]):
+            if w.age >= int(c["v2_advance_sustain"]):
+                self.set_level(w.level + 1, "sustained_life")
+                return
+            k = int(c["v2_advance_window"])
+            if not sustain_only and len(recent) >= k and min(r["lifespan"] for r in recent[-k:]) >= int(c["v2_advance_lifespan"]):
+                self.set_level(w.level + 1, "stable_window")
+                return
+        if sustain_only or not c["v2_regress"] or w.level == 0:
+            return
+        k = int(c["v2_regress_window"])
+        if len(recent) >= k and max(r["lifespan"] for r in recent[-k:]) < int(c["v2_regress_lifespan"]):
+            self.set_level(w.level - 1, "collapse")
 
-    def set_level(self, level: int) -> None:
+    def set_level(self, level: int, reason: str = "manual") -> None:
         self.world.set_level(level)
         self.max_level = max(self.max_level, self.world.level)
-        self.level_history.append({"tick": self.tick, "level": self.world.level, "life": self.life})
+        self.level_start_tick = self.tick
+        self.level_start_life = self.life + 1
+        self.level_history.append({"tick": self.tick, "level": self.world.level, "life": self.life, "reason": reason})
 
     # -------------------------------------------------------- stats
     def stats(self) -> Dict[str, Any]:

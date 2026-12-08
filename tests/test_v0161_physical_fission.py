@@ -36,7 +36,7 @@ def make_open(seed=11, **overrides):
 
 class PhysicalFissionDefaultsTests(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(__version__, "2.0.0-alpha")
+        self.assertEqual(__version__, "2.0.0-alpha.2")
 
     def test_brain_gate_off_by_default_in_open_mode(self):
         self.assertFalse(DEFAULT_CONFIG["open_brain_reproduce"])
