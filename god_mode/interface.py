@@ -79,7 +79,9 @@ class ArtimGUI(V2Panel):
     def _make_engine(self, mode):
         return SimulationEngine(seed=None, config_overrides={"evolution_mode": mode})
 
-    def new_world(self, mode):
+    def new_world(self, mode, keep_brain=True):
+        """A fresh world. The current brain (what the organism learned) is kept."""
+        old = self._v2() if keep_brain else None
         try:
             self.engines[mode] = self._make_engine(mode)
         except ImportError:
@@ -91,8 +93,14 @@ class ArtimGUI(V2Panel):
             self._v2_test_last = None
             self.v2_test_btn.config(text="اجرای آزمون نماد")
             self.v2_presence_var.set(True)
+        runner = self._v2()
+        if old is not None and runner is not None:
+            runner.brain = old.brain
+            runner.set_level(old.world.level, "new_world")
+            self.status_message = "جهان تازه ساخته شد؛ مغز و آموخته‌های موجود حفظ شد."
+        else:
+            self.status_message = "جهان تازه ساخته شد."
         self._chart_key = None
-        self.status_message = "جهان تازه ساخته شد."
         self.update_canvas()
         self.update_stats()
 
@@ -136,7 +144,7 @@ class ArtimGUI(V2Panel):
         misc.pack(side=tk.RIGHT, padx=4)
         b = ttk.Button(misc, text="جهان تازه", command=lambda: self.new_world(self.mode))
         b.pack(side=tk.RIGHT, padx=3, pady=3)
-        ui.tip(b, "جهان و موجود تازه می‌سازد (مغز فعلی از دست می‌رود؛ اگر می‌خواهید اول ذخیره‌اش کنید).")
+        ui.tip(b, "جهان تازه با غذای تازه می‌سازد. مغز موجود و هرچه یاد گرفته حفظ می‌شود.")
         b = ttk.Button(misc, text="راهنما", command=self.show_help)
         b.pack(side=tk.RIGHT, padx=3, pady=3)
         ui.tip(b, "توضیح ساده دربارهٔ برنامه و طرز کار با آن.")

@@ -56,10 +56,10 @@ class SingleOrganismTests(unittest.TestCase):
             self.assertFalse([k for k in cfg if key in k.lower()], key)
         self.assertEqual(cfg["evolution_mode"], "v2")
 
-    def test_version_is_alpha5(self):
+    def test_version_is_alpha6(self):
         from core.version import __version__
 
-        self.assertEqual(__version__, "2.0.0-alpha.5")
+        self.assertEqual(__version__, "2.0.0-alpha.6")
 
     def test_snapshot_round_trip_of_the_learner(self):
         import tempfile
