@@ -216,7 +216,7 @@ class V2Brain:
         T = len(window)
         beta, cv, cm = float(g["entropy"]), float(g["value_coef"]), float(g["wm_coef"])
         D = float(self.obs_dim)
-        hs, cache = [h0], []
+        hs = [h0]
         loss = 0.0
         vals = np.zeros(T)
         for t, tr in enumerate(window):
