@@ -120,6 +120,9 @@ class Environment:
 
     def local_drain(self, pos, tick=None):
         """Extra energy drain this tick from hazard terrain and storms."""
+        shelter = getattr(self, "shelter_check", None)
+        if callable(shelter) and shelter(tuple(pos)):
+            return 0.0  # v0.17: an enclosed cell is sheltered (single_learner world physics)
         drain = 0.0
         if self.rich_world and self.terrain_code(pos) == TERRAIN_HAZARD:
             drain += float(self.hazard_drain)
@@ -201,7 +204,7 @@ class Environment:
 
     def is_blocked(self, pos):
         kind = self.object_at(pos)
-        if kind == "wall":
+        if kind in ("wall", "stone", "wood"):
             return True
         if kind == "gate" and tuple(pos) not in self.open_gates:
             return True

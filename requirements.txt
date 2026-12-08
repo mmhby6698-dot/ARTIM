@@ -1,2 +1,4 @@
-# BazoSho v0.10.0 Requirements
-# No heavy dependencies required. Standard library only (tkinter, json, math, random, uuid, etc.)
+# BazoSho / ARTIM requirements
+# Classic/open/single_learner modes: standard library only (tkinter, json, math, random, ...).
+# ARTIM v2 mode (evolution_mode "v2") needs numpy (imported lazily):
+numpy>=1.19

@@ -5,6 +5,8 @@ from tkinter import ttk, messagebox, filedialog, simpledialog
 from core.version import __version__
 from evaluation.benchmark import evaluate_architecture
 from god_mode.controller import GodController
+from god_mode.sl_panel import SingleLearnerPanel
+from god_mode.v2_panel import V2Panel
 from multiverse.manager import MultiverseManager
 from security.sandbox import SecuritySandbox
 
@@ -47,7 +49,7 @@ _ARCH_COLORS = {
 }
 
 
-class BazoShoGUI:
+class BazoShoGUI(SingleLearnerPanel, V2Panel):
     def __init__(self, root):
         self.root = root
         self.root.title("باز شو (BazoSho) — آزمایشگاه تکامل شناختی نسخه %s" % __version__)
@@ -211,6 +213,11 @@ class BazoShoGUI:
         ttk.Button(tab_open, text="خروجی CSV آمار دوره‌ها", command=self.gui_export_open_csv).pack(fill=tk.X, padx=10, pady=3)
         self._open_chart_key = None
 
+        # v0.17: single learner (one organism, pain/pleasure, eye, world objects)
+        self._build_sl_tab(sidebar)
+        # v2.0: ARTIM v2
+        self._build_v2_tab(sidebar)
+
         # v0.12: human ↔ organism communication channel (physics only)
         tab_comm = ttk.Frame(sidebar)
         sidebar.add(tab_comm, text="ارتباط")
@@ -344,6 +351,10 @@ class BazoShoGUI:
             self._drawing_canvas = False
 
     def _draw_world(self):
+        if getattr(self.engine, "v2_mode", False) and getattr(self.engine, "v2", None) is not None:
+            return self._draw_v2_world()
+        if getattr(self.engine, "single_mode", False):
+            return self._draw_single_world()
         self.canvas.delete("all")
         w_scale, h_scale, view_w, view_h = self._canvas_scale()
         env = self.engine.env
@@ -463,6 +474,8 @@ class BazoShoGUI:
         self.lbl_stats.config(text=text)
         self.update_open_panel()
         self.update_comm_panel()
+        self.update_sl_panel()
+        self.update_v2_panel()
 
         self.org_listbox.delete(0, tk.END)
         alive = [organism for organism in self.engine.organisms if organism.alive]
@@ -663,6 +676,10 @@ class BazoShoGUI:
 
     # -------------------------------------------------------------- selection
     def on_canvas_click(self, event):
+        if getattr(self.engine, "v2_mode", False) and not getattr(self, "_select_on_click", False):
+            return self.v2_canvas_click(event)
+        if getattr(self.engine, "single_mode", False) and not getattr(self, "_select_on_click", False):
+            return self.sl_canvas_click(event)
         w_scale, h_scale, _vw, _vh = self._canvas_scale()
         world_x, world_y = self.engine.env.normalize_pos((int(event.x / w_scale), int(event.y / h_scale)))
         if getattr(self, "_select_on_click", False):
