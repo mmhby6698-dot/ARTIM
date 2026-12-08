@@ -28,10 +28,11 @@ N_SYMBOLS = 8
 MAX_LEVEL = 4
 
 V2_WORLD_DEFAULTS: Dict[str, Any] = {
-    "v2_size": 48, "v2_food_density": 0.04, "v2_food_energy": 20.0, "v2_toxic_fraction": 0.3,
-    "v2_toxic_damage": 15.0, "v2_base_drain": 0.3, "v2_move_cost": 0.1, "v2_turn_cost": 0.02,
+    "v2_size": 48, "v2_food_density": 0.04, "v2_food_energy": 20.0, "v2_toxic_fraction": 0.15,
+    "v2_toxic_damage": 8.0, "v2_base_drain": 0.3, "v2_move_cost": 0.1, "v2_turn_cost": 0.02,
     "v2_emit_cost": 0.5, "v2_start_energy": 100.0, "v2_max_energy": 200.0, "v2_patches": 6,
-    "v2_day_length": 300, "v2_predators": 2, "v2_predator_drain": 5.0, "v2_predator_radius": 5,
+    "v2_day_length": 300, "v2_night_fraction": 0.3, "v2_night_sight": 0.75,
+    "v2_presence_visible": True, "v2_predators": 2, "v2_predator_drain": 5.0, "v2_predator_radius": 5,
     "v2_predator_approach": 0.6, "v2_block_density": 0.04, "v2_storm_period": 400,
     "v2_storm_length": 60, "v2_storm_drain": 0.5, "v2_seed_interval": 30, "v2_plant_delay": 80,
     "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 60,
@@ -56,6 +57,7 @@ class V2World:
         self.tick = 0
         self.predators: List[List[int]] = []
         self.plants: Dict[int, int] = {}
+        self.food_events: List[Tuple[int, int]] = []
         self.presence: Optional[Tuple[int, int]] = None
         self.human_symbol: Optional[int] = None
         self.human_symbol_left = 0
@@ -99,8 +101,10 @@ class V2World:
     def is_night(self) -> bool:
         if self.level < 1:
             return False
-        d = int(self.cfg["v2_day_length"])
-        return (self.tick % (2 * d)) >= d
+        # v2.0.0-alpha.3: a cycle of 2*day_length ticks; the last night_fraction of it is night
+        cycle = 2 * int(self.cfg["v2_day_length"])
+        night = float(self.cfg.get("v2_night_fraction", 0.5))
+        return (self.tick % cycle) >= cycle * (1.0 - night)
 
     def storm(self) -> bool:
         if self.level < 3:
@@ -182,6 +186,10 @@ class V2World:
     def place_food(self, x: int, y: int) -> None:
         self.cells[self.idx(x, y)] = FOOD
 
+    def schedule_food(self, x: int, y: int, delay: int) -> None:
+        """Food appears at (x, y) after ``delay`` ticks (world event, e.g. a test protocol)."""
+        self.food_events.append((self.tick + max(0, int(delay)), self.idx(x, y)))
+
     # -------------------------------------------------------- organism
     def respawn(self) -> None:
         i = self._random_empty()
@@ -201,11 +209,12 @@ class V2World:
         drawn = []
         reach = max(1, int(reach))
         if self.is_night():
-            reach = max(1, reach // 2)  # less light: shorter sight (physics)
+            reach = max(1, int(reach * float(self.cfg.get("v2_night_sight", 0.5))))  # less light (physics)
         base = self.facing * (math.pi / 2.0) - math.pi / 2.0  # facing 0 = up
         cells, size = self.cells, self.size
         preds = {(p[0], p[1]) for p in self.predators}
         x0, y0 = self.x, self.y
+        see_presence = bool(self.cfg.get("v2_presence_visible", True))
         for k in range(rays):
             ang = base if rays == 1 else base - fov / 2.0 + fov * k / (rays - 1)
             ca, sa = math.cos(ang), math.sin(ang)
@@ -220,7 +229,7 @@ class V2World:
                 if (cx, cy) in preds:
                     hit = ("predator", t, cx, cy)
                     break
-                if self.presence is not None and (cx, cy) == self.presence:
+                if self.presence is not None and see_presence and (cx, cy) == self.presence:
                     hit = ("human", t, cx, cy)
                     break
             if hit is None:
@@ -241,7 +250,7 @@ class V2World:
         obs.extend(COLORS.get(self.carry, (0.0, 0.0, 0.0)))
         obs.append(self.energy / 100.0)
         obs.append(self.last_reward)
-        if self.presence is None:
+        if self.presence is None or not self.cfg.get("v2_presence_visible", True):
             obs.extend((0.0, 0.0, 0.0))
         else:
             half = self.size / 2.0
@@ -351,6 +360,14 @@ class V2World:
                 cells[i] = TOXIC if toxic else FOOD
                 have += 1
         self._food_count = have
+        if self.food_events:
+            due = [e for e in self.food_events if e[0] <= self.tick]
+            if due:
+                self.food_events = [e for e in self.food_events if e[0] > self.tick]
+                for _t, i in due:
+                    if cells[i] not in BLOCKING:
+                        cells[i] = FOOD
+                        self._count("scheduled_food")
         # plants ripen into food
         if self.plants:
             for i, ready in list(self.plants.items()):

@@ -29,7 +29,8 @@ EMIT_HEAD = 2
 N_ACT = sum(n for _, n in HEADS)
 
 GENOME_DEFAULTS: Dict[str, Any] = {
-    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 16,
+    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 24,
+    "td_lambda": 0.9,               # v2.0.0-alpha.3: TD(lambda) returns inside each window
     # v2.0.0-alpha.2 retention (generic plasticity rules, all configurable)
     "symbol_none_bias": 1.0,        # init only: P(emit) ~0.27 at birth, learnable either way
     "consolidation_rate": 0.0002,   # slow anchor: running mean, then EMA (per update)
@@ -221,6 +222,31 @@ class V2Brain:
             self.reset_state()
 
     # -------------------------------------------------------- learning
+    def values(self, window, h0) -> np.ndarray:
+        h = h0
+        out = np.zeros(len(window))
+        for t, tr in enumerate(window):
+            h = self._core(tr["x"], h, tr["a_prev"])
+            out[t] = self.p["wv"].dot(h) + self.p["bv"][0]
+        return out
+
+    def lambda_returns(self, window, vals, bootstrap: float) -> np.ndarray:
+        """G_t = r_t + gamma * ((1 - lambda) V_{t+1} + lambda G_{t+1}); lambda = 1 gives n-step."""
+        gamma = float(self.genome["gamma"])
+        lam = float(self.genome.get("td_lambda", 1.0))
+        G = float(bootstrap)
+        v_next = float(bootstrap)
+        out = np.zeros(len(window))
+        for t in range(len(window) - 1, -1, -1):
+            tr = window[t]
+            if tr["done"]:
+                G = tr["r"]
+            else:
+                G = tr["r"] + gamma * ((1.0 - lam) * v_next + lam * G)
+            out[t] = G
+            v_next = float(vals[t])
+        return out
+
     def returns(self, window, bootstrap: float) -> np.ndarray:
         gamma = float(self.genome["gamma"])
         G = float(bootstrap)
@@ -306,7 +332,7 @@ class V2Brain:
         if not window:
             return 0.0
         g = self.genome
-        rets = self.returns(window, bootstrap)
+        rets = self.lambda_returns(window, self.values(window, h0), bootstrap)
         loss, grads = self.loss_and_grads(window, h0, rets)
         # replay of recent sequences: critic + world model only (on-policy actor stays honest)
         k = int(g.get("replay_k", 0) or 0)
