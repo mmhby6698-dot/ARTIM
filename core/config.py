@@ -137,6 +137,17 @@ DEFAULT_CONFIG = {
     "ecology_decay_interval": 20,
     "ecology_decay_amount": 1,
     "open_overrides": {"world_width": 100, "world_height": 100, "initial_resources": 300, "max_organisms": 500, "resource_ecology": True, "storm_duration": 60},
+    # v0.17 single_learner mode (the ONE mode with a reward signal)
+    "sl_overrides": {"world_width": 200, "world_height": 200, "initial_resources": 1200, "max_organisms": 1,
+                     "resource_ecology": True, "storm_duration": 60, "ecology_patch_count": 56,
+                     "ecology_background_spawn": 4, "max_connections": 20000, "max_components": 512,
+                     "rich_world": True},
+    "sl_learning": True,
+    "sl_lr": 0.005,
+    "sl_mutation_rate": 0.3,
+    "sl_death_reward": -5.0,
+    "sl_reward_scale": 10.0,
+    "sl_start_energy": 150.0,
 }
 
 
