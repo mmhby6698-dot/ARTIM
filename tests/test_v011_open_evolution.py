@@ -22,11 +22,15 @@ def make_open(seed=7, **overrides):
         "champions_dir": tempfile.mkdtemp(prefix="open_champ_"),
         "archive_dir": tempfile.mkdtemp(prefix="open_arch_"),
         # v0.16: these tests exercise the extinction/reseed *mechanism*, so they
-        # pin the old small bounded world (the big torus ecology rarely goes extinct)
+        # pin the old small bounded world (the big torus ecology rarely goes extinct).
+        # v0.16.1: keep the brain reproduce gate so births stay rare enough that
+        # extinctions still land inside the 6000-tick limit; fission is covered
+        # by tests/test_v0161_physical_fission.py.
         "open_overrides": {},
         "world_topology": "bounded",
         "resource_ecology": False,
         "open_initial_organisms": 10,
+        "open_brain_reproduce": True,
     }
     config.update(overrides)
     return SimulationEngine(
@@ -177,7 +181,7 @@ class OpenModeEngineTests(unittest.TestCase):
         engine = make_open(seed=15)
         run_until_eras(engine, 4)
         origins = {node.get("method") for node in engine.genealogy.nodes.values()}
-        self.assertTrue(origins <= {"open_founder", "open_founder_copy", "open_reseed", "mutation"}, origins)
+        self.assertTrue(origins <= {"open_founder", "open_founder_copy", "open_reseed", "mutation", "fission"}, origins)
 
     def test_era_stats_and_csv(self):
         engine = make_open(seed=16)
