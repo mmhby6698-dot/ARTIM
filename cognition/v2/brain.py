@@ -13,6 +13,12 @@ rule: actions are sampled from learned softmax heads.
                or curiosity * max(0, slow_err - fast_err)             ("progress")
 * learning:    n-step advantage actor-critic (bootstrapped at the end of each
                window), truncated BPTT over the window, Adam, global-norm clip.
+
+Optional imagination (feature/v2-imagination):
+After real updates the brain can generate short imaginary rollouts from the
+current hidden state using its own policy and world model, then train on
+those synthetic windows. This multiplies effective experience without any
+hand-coded behavior.
 """
 
 from __future__ import annotations
@@ -41,11 +47,16 @@ GENOME_DEFAULTS: Dict[str, Any] = {
     "entropy": 0.01, "value_coef": 0.5, "wm_coef": 1.0, "curiosity": 0.05,
     "curiosity_cap": 1.0, "curiosity_mode": "error", "grad_clip": 1.0,
     "eye_rays": 7, "eye_fov": 1.6, "eye_range": 8,
+    # imagination (model-based rollouts) — 0 disables
+    "imagination_k": 0, "imagination_horizon": 8, "imagination_every": 4,
+    "imagination_weight": 0.4,
 }
 GENOME_BOUNDS: Dict[str, Any] = {
     "hidden": (8, 128), "wm_hidden": (8, 128), "lr": (1e-4, 1e-2), "gamma": (0.8, 0.995),
     "window": (4, 32), "entropy": (1e-4, 0.05), "curiosity": (0.0, 0.5),
     "eye_rays": (3, 15), "eye_fov": (0.5, 3.0), "eye_range": (3, 16),
+    "imagination_k": (0, 8), "imagination_horizon": (2, 16),
+    "imagination_every": (1, 32), "imagination_weight": (0.0, 1.0),
 }
 
 
@@ -70,6 +81,14 @@ def mutate_genome(genome: Dict[str, Any], rng) -> Dict[str, Any]:
     if rng.random() < 0.2:
         lo, hi = GENOME_BOUNDS["eye_fov"]
         g["eye_fov"] = float(min(hi, max(lo, g["eye_fov"] + rng.gauss(0.0, 0.15))))
+    # imagination knobs (rare mutation)
+    for key in ("imagination_k", "imagination_horizon", "imagination_every"):
+        if rng.random() < 0.15 and key in GENOME_BOUNDS:
+            lo, hi = GENOME_BOUNDS[key]
+            g[key] = int(min(hi, max(lo, g.get(key, 0) + rng.choice((-1, 1)))))
+    if rng.random() < 0.15:
+        lo, hi = GENOME_BOUNDS["imagination_weight"]
+        g["imagination_weight"] = float(min(hi, max(lo, g.get("imagination_weight", 0.4) + rng.gauss(0.0, 0.1))))
     return g
 
 
@@ -119,6 +138,7 @@ class V2Brain:
         self.last_pred_err = 0.0
         self.curiosity_sum = 0.0
         self.curiosity_n = 0
+        self._imag_counter = 0
 
     # ----------------------------------------------------------- state
     def reset_state(self) -> None:
@@ -156,6 +176,48 @@ class V2Brain:
         move, interact, emit, which = (int(a) for a in actions)
         return move, interact, (1 + which) if emit else 0
 
+    def _sample_actions(self, h) -> tuple:
+        """Sample one action tuple from the current policy given hidden state."""
+        actions = []
+        for name, n in HEADS:
+            probs = _softmax(self.p["W_" + name].dot(h) + self.p["b_" + name])
+            c = np.cumsum(probs)
+            actions.append(int(min(n - 1, np.searchsorted(c, self.rng.random_sample() * c[-1], side="right"))))
+        return tuple(actions)
+
+    def imagine_rollout(self, start_h, start_x, horizon: int) -> List[Dict[str, Any]]:
+        """Generate one short imaginary trajectory from a starting hidden state.
+
+        Uses the current policy for actions and the world model for next observations.
+        Intrinsic reward is the model's own prediction residual (curiosity-style).
+        """
+        window = []
+        h = start_h.copy()
+        a_prev = np.zeros(N_ACT)
+        x = np.asarray(start_x, dtype=float)
+        for _ in range(horizon):
+            actions = self._sample_actions(h)
+            a_vec = self.action_vector(actions)
+            pred, _, _ = self._wm(h, a_vec)
+            # residual as intrinsic signal (model is predicting itself, so we add a little noise)
+            residual = float(np.mean((pred - x) ** 2)) + 0.01 * float(self.rng.randn())
+            g = self.genome
+            cur = float(g["curiosity"]) * min(float(g["curiosity_cap"]), max(0.0, residual))
+            window.append({
+                "x": x.copy(),
+                "a_prev": a_prev.copy(),
+                "a": actions,
+                "a_vec": a_vec.copy(),
+                "r": cur,
+                "done": False,
+                "next_x": pred.copy(),
+            })
+            # advance imagined state
+            h = self._core(pred, h, a_vec)
+            a_prev = a_vec
+            x = pred
+        return window
+
     def act(self, x) -> tuple:
         """Sample (move, interact, symbol 0..8) for observation ``x``; learn on the way."""
         x = np.asarray(x, dtype=float)
@@ -170,16 +232,12 @@ class V2Brain:
             self.win_h0 = self.h.copy()
         elif not self.learning and len(self.buffer) >= int(self.genome["window"]):
             self.buffer = []
-        actions = []
-        for name, n in HEADS:
-            probs = _softmax(self.p["W_" + name].dot(h) + self.p["b_" + name])
-            c = np.cumsum(probs)
-            actions.append(int(min(n - 1, np.searchsorted(c, self.rng.random_sample() * c[-1], side="right"))))
+        actions = self._sample_actions(h)
         a_vec = self.action_vector(actions)
         self._pred = self._wm(h, a_vec)[0]
         if not self.buffer:
             self.win_h0 = self.h.copy()
-        self.buffer.append({"x": x, "a_prev": self.a_prev, "a": tuple(actions), "a_vec": a_vec,
+        self.buffer.append({"x": x, "a_prev": self.a_prev, "a": actions, "a_vec": a_vec,
                             "r": 0.0, "done": False, "next_x": None})
         self._last_x = x
         self.h = h
@@ -260,7 +318,8 @@ class V2Brain:
     def loss_and_grads(self, window, h0, returns, adv=None, policy_coef: float = 1.0):
         """Loss of one window and its exact gradient (truncated BPTT).
 
-        ``policy_coef`` 0 trains only critic + world model (used for replay)."""
+        ``policy_coef`` 0 trains only critic + world model (used for replay).
+        """
         p, g = self.p, self.genome
         T = len(window)
         beta, cv, cm = float(g["entropy"]), float(g["value_coef"]), float(g["wm_coef"])
@@ -328,6 +387,29 @@ class V2Brain:
         frac = 1.0 if decay <= 0 else max(float(g.get("lr_min_frac", 0.0)), 1.0 / (1.0 + self.updates / decay))
         return float(g["lr"]) * frac
 
+    def _apply_grads(self, grads, scale_extra: float = 1.0) -> None:
+        """Adam step on the given gradients (used by both real and imaginary updates)."""
+        norm = math.sqrt(sum(float(np.sum(gr * gr)) for gr in grads.values()))
+        clip = float(self.genome["grad_clip"])
+        scale = clip / norm if norm > clip else 1.0
+        scale *= scale_extra
+        self.adam_t += 1
+        lr = self.current_lr()
+        b1, b2 = 0.9, 0.999
+        c1 = 1.0 - b1 ** self.adam_t
+        c2 = 1.0 - b2 ** self.adam_t
+        for key, gr in grads.items():
+            gr = gr * scale
+            m = self.adam_m[key]
+            v = self.adam_v[key]
+            m *= b1
+            m += (1 - b1) * gr
+            v *= b2
+            v += (1 - b2) * gr * gr
+            self.p[key] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
+        self.updates += 1
+        self.consolidate()
+
     def update(self, window, h0, bootstrap: float) -> float:
         if not window:
             return 0.0
@@ -348,25 +430,26 @@ class V2Brain:
             self.replay.append((list(window), np.array(h0), float(bootstrap)))
             if len(self.replay) > size:
                 del self.replay[0]
-        norm = math.sqrt(sum(float(np.sum(gr * gr)) for gr in grads.values()))
-        clip = float(g["grad_clip"])
-        scale = clip / norm if norm > clip else 1.0
-        self.adam_t += 1
-        lr = self.current_lr()
-        b1, b2 = 0.9, 0.999
-        c1 = 1.0 - b1 ** self.adam_t
-        c2 = 1.0 - b2 ** self.adam_t
-        for key, gr in grads.items():
-            gr = gr * scale
-            m = self.adam_m[key]
-            v = self.adam_v[key]
-            m *= b1
-            m += (1 - b1) * gr
-            v *= b2
-            v += (1 - b2) * gr * gr
-            self.p[key] -= lr * (m / c1) / (np.sqrt(v / c2) + 1e-8)
-        self.updates += 1
-        self.consolidate()
+        self._apply_grads(grads)
+
+        # optional imagination: generate and train on synthetic rollouts
+        imag_k = int(g.get("imagination_k", 0) or 0)
+        if imag_k > 0 and self.learning:
+            self._imag_counter += 1
+            every = max(1, int(g.get("imagination_every", 4) or 4))
+            if self._imag_counter % every == 0:
+                horizon = max(2, int(g.get("imagination_horizon", 8) or 8))
+                wgt = float(g.get("imagination_weight", 0.4) or 0.0)
+                for _ in range(imag_k):
+                    # start from a recent real observation if available, else zeros
+                    start_x = window[-1]["x"] if window else np.zeros(self.obs_dim)
+                    imag_win = self.imagine_rollout(self.h, start_x, horizon)
+                    if not imag_win:
+                        continue
+                    imag_h0 = self.h.copy()
+                    imag_rets = self.lambda_returns(imag_win, self.values(imag_win, imag_h0), 0.0)
+                    _il, imag_grads = self.loss_and_grads(imag_win, imag_h0, imag_rets, policy_coef=1.0)
+                    self._apply_grads(imag_grads, scale_extra=wgt)
         return float(loss)
 
     def consolidate(self) -> None:
