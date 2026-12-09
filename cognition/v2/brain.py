@@ -36,7 +36,7 @@ EMIT_HEAD = 2
 N_ACT = sum(n for _, n in HEADS)
 
 GENOME_DEFAULTS: Dict[str, Any] = {
-    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 24,
+    "hidden": 32, "wm_hidden": 32, "lr": 0.002, "gamma": 0.95, "window": 16,  # alpha.10: 24 -> 16 (benchmark)
     "td_lambda": 0.9,               # v2.0.0-alpha.3: TD(lambda) returns inside each window
     # v2.0.0-alpha.2 retention (generic plasticity rules, all configurable)
     "symbol_none_bias": 1.0,        # init only: P(emit) ~0.27 at birth, learnable either way
@@ -52,6 +52,10 @@ GENOME_DEFAULTS: Dict[str, Any] = {
     "episodic_size": 0,               # remembered events (0 = off)
     "episodic_k": 1, "episodic_weight": 0.3, "episodic_surprise": 0.05,
     "episodic_every": 8,              # alpha.9: replay a memory only every N learning updates
+    # alpha.10 generic learning aids (inside the brain; the sensors still give raw numbers)
+    "obs_norm": True,                 # normalise the core's input by running mean / variance
+    "obs_norm_clip": 5.0, "obs_norm_horizon": 10000,
+    "adv_norm": False,                # normalise the advantages inside each learning window
 }
 GENOME_BOUNDS: Dict[str, Any] = {
     "hidden": (8, 128), "wm_hidden": (8, 128), "lr": (1e-4, 1e-2), "gamma": (0.8, 0.995),
@@ -124,6 +128,10 @@ class V2Brain:
         self.adam_v = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_t = 0
         self.updates = 0
+        # alpha.10 running input statistics (neutral = mean 0, variance 1, count 0)
+        self.obs_mu = np.zeros(D)
+        self.obs_var = np.ones(D)
+        self.obs_count = 0
         self.reset_state()
         # observation-only statistics
         self.err_fast = 0.0
@@ -144,9 +152,24 @@ class V2Brain:
         self._last_x = None
 
     # --------------------------------------------------------- forward
+    def _nx(self, x):
+        """The core's view of an observation: raw, or normalised by the running statistics."""
+        if not self.genome.get("obs_norm"):
+            return x
+        c = float(self.genome.get("obs_norm_clip", 5.0))
+        return np.clip((x - self.obs_mu) / np.sqrt(self.obs_var + 1e-4), -c, c)
+
+    def _update_obs_stats(self, x) -> None:
+        """Running mean / variance (exact at first, then an EMA with time constant ``obs_norm_horizon``)."""
+        self.obs_count += 1
+        a = 1.0 / min(self.obs_count, max(1, int(self.genome.get("obs_norm_horizon", 10000))))
+        d = x - self.obs_mu
+        self.obs_mu += a * d
+        self.obs_var += a * (d * (x - self.obs_mu) - self.obs_var)
+
     def _core(self, x, h, a_prev):
         p = self.p
-        return np.tanh(p["Wx"].dot(x) + p["Wh"].dot(h) + p["Wa"].dot(a_prev) + p["bh"])
+        return np.tanh(p["Wx"].dot(self._nx(x)) + p["Wh"].dot(h) + p["Wa"].dot(a_prev) + p["bh"])
 
     def _wm(self, h, a_vec):
         p = self.p
@@ -175,6 +198,8 @@ class V2Brain:
         x = np.asarray(x, dtype=float)
         if self.buffer and self.buffer[-1]["next_x"] is None:
             self._close_transition(x)
+        if self.learning and self.genome.get("obs_norm"):
+            self._update_obs_stats(x)
         h = self._core(x, self.h, self.a_prev)
         if self.learning and len(self.buffer) >= int(self.genome["window"]):
             last = self.buffer[-1]
@@ -293,6 +318,8 @@ class V2Brain:
             vals[t] = p["wv"].dot(h) + p["bv"][0]
         if adv is None:
             adv = returns - vals
+            if g.get("adv_norm") and T > 1:  # alpha.10: scale-free advantages (critic target unchanged)
+                adv = (adv - adv.mean()) / (adv.std() + 1e-6)
         grads = {k: np.zeros_like(v) for k, v in p.items()}
         dh_next = np.zeros(self.H)
         for t in range(T - 1, -1, -1):
@@ -334,7 +361,7 @@ class V2Brain:
                 grads["bm1"] += dqz
                 dh += p["Wm1"].T.dot(dqz)[: self.H]
             dz = (dh + dh_next) * (1.0 - h * h)
-            grads["Wx"] += np.outer(dz, tr["x"])
+            grads["Wx"] += np.outer(dz, self._nx(tr["x"]))
             grads["Wh"] += np.outer(dz, h_prev)
             grads["Wa"] += np.outer(dz, tr["a_prev"])
             grads["bh"] += dz
@@ -580,4 +607,5 @@ class V2Brain:
         other.slow = {k: v.copy() for k, v in self.slow.items()} if self.slow is not None else None
         other.replay = list(self.replay)
         other.episodic = list(self.episodic)
+        other.obs_mu, other.obs_var, other.obs_count = self.obs_mu.copy(), self.obs_var.copy(), self.obs_count
         return other

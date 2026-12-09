@@ -6,6 +6,8 @@ File = one ``.npz`` holding
   hyper-parameters, curriculum level, stats);
 * ``p__<name>`` - the weights (float64, exact), ``s__<name>`` the slow
   (consolidation) copy, ``m__/v__<name>`` the optimiser state (optional).
+* ``n__mu / n__var / n__count`` - running input statistics (alpha.10; optional,
+  a file without them starts neutral: mean 0, variance 1).
 * ``e__<field>`` - the episodic memory (format 2, alpha.8; optional): the
   remembered windows flattened step by step plus one row per event.
 
@@ -136,6 +138,9 @@ def write_brain(path: str, runner, include_optimizer: bool = True) -> str:
         arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
         arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
     arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
+    if getattr(b, "obs_count", 0):
+        arrays.update({"n__mu": np.asarray(b.obs_mu, dtype=float), "n__var": np.asarray(b.obs_var, dtype=float),
+                       "n__count": np.array([int(b.obs_count)], dtype=np.int64)})
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
@@ -300,7 +305,7 @@ def read_brain_file(path: str) -> Tuple[Dict[str, Any], Dict[str, Any], List[str
                 header = {"format_version": 0, "meta": json.loads(str(z["meta"]))}
             else:
                 raise BrainFileError("این فایل مغز ARTIM نیست (سرآیند ندارد).")
-            arrays = {k: np.array(z[k]) for k in files if k[:3] in ("p__", "s__", "m__", "v__", "e__")}
+            arrays = {k: np.array(z[k]) for k in files if k[:3] in ("p__", "s__", "m__", "v__", "e__", "n__")}
     except BrainFileError:
         raise
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, json.JSONDecodeError, EOFError) as exc:
@@ -377,6 +382,9 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
     from cognition.v2.brain import V2Brain
 
     genome = dict(header["genome"])
+    # alpha.10: files from before the learning aids keep exactly the behaviour they were trained with
+    for key in ("obs_norm", "adv_norm"):
+        genome.setdefault(key, False)
     obs_dim = int(runner.world.obs_dim(int(genome["eye_rays"])))
     old_dim = int((header.get("layout") or {}).get("obs_dim") or obs_dim)
     if old_dim != obs_dim:
@@ -415,6 +423,12 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
     stats = header.get("stats") or {}
     brain.updates = int(stats.get("updates", 0) or 0)
     brain.adam_t = int((header.get("hyper") or {}).get("adam_t", 0) or 0) if "m__Wx" in arrays else 0
+    if "n__mu" in arrays and np.shape(arrays["n__mu"]) == (brain.obs_dim,) and np.shape(arrays.get("n__var")) == (brain.obs_dim,):
+        brain.obs_mu = arrays["n__mu"].astype(float).copy()
+        brain.obs_var = arrays["n__var"].astype(float).copy()
+        brain.obs_count = int(np.asarray(arrays.get("n__count", [0])).reshape(-1)[0])
+    elif "n__mu" in arrays:
+        report.notes.append("آمار ورودی‌های این فایل با حسگرهای این نسخه جور نبود و از نو شروع شد.")
     episodic = unpack_episodic(arrays, brain.obs_dim, brain.H)
     if episodic is not None:
         brain.episodic = episodic
