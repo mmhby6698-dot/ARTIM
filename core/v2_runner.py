@@ -18,6 +18,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from cognition.v2.brain import GENOME_DEFAULTS, V2Brain, mutate_genome
+from cognition.v2.bio_brain import BIO_DEFAULTS, BioBrain
 from world.v2_world import MAX_LEVEL, V2World
 
 LOGGER = logging.getLogger("artim.v2")
@@ -25,6 +26,8 @@ LOGGER = logging.getLogger("artim.v2")
 V2_RUN_DEFAULTS: Dict[str, Any] = {
     "v2_learning": True, "v2_curiosity": None, "v2_inherit": True, "v2_pool": 8,
     "v2_life_history": 100000,
+    # alpha.11: which learner a *new* brain uses ("v2" = current GRU brain, "bio" = spiking / free-energy)
+    "v2_brain_kind": "v2",
     # alpha.7 brain growth (a generic learning rule, never a behaviour):
     # grow when the prediction error stops improving, keep every output unchanged.
     "v2_brain_growth": True,            # on/off for automatic growth (the manual button always works)
@@ -54,9 +57,12 @@ class V2Runner:
         self.seed = seed if seed is not None else random.SystemRandom().randrange(1, 2 ** 31)
         self.rng = random.Random(self.seed)
         self.world = V2World(cfg, seed=self.rng.randrange(2 ** 31))
-        genome = dict(GENOME_DEFAULTS)
+        self.brain_kind = str(cfg.get("v2_brain_kind") or "v2")
+        if self.brain_kind not in ("v2", "bio"):
+            self.brain_kind = "v2"
+        genome = dict(BIO_DEFAULTS if self.brain_kind == "bio" else GENOME_DEFAULTS)
         genome.update(cfg.get("v2_genome") or {})
-        if cfg.get("v2_curiosity") is not None:
+        if cfg.get("v2_curiosity") is not None and self.brain_kind == "v2":
             genome["curiosity"] = float(cfg["v2_curiosity"])
         self.brain = self._new_brain(genome)
         self.apply_feature_config()
@@ -73,11 +79,44 @@ class V2Runner:
         self.last_growth_tick: Optional[int] = None
         self._reset_growth_window()
 
-    def _new_brain(self, genome: Dict[str, Any], weights_from: Optional[V2Brain] = None) -> V2Brain:
+    def _new_brain(self, genome: Dict[str, Any], weights_from=None):
         if weights_from is not None:
             return weights_from.clone_weights(seed=self.rng.randrange(2 ** 31))
         dim = self.world.obs_dim(int(genome["eye_rays"]))
-        return V2Brain(dim, genome, seed=self.rng.randrange(2 ** 31), learning=bool(self.cfg["v2_learning"]))
+        seed = self.rng.randrange(2 ** 31)
+        learning = bool(self.cfg["v2_learning"])
+        kind = getattr(self, "brain_kind", None) or str(self.cfg.get("v2_brain_kind") or "v2")
+        if kind == "bio":
+            return BioBrain(dim, genome, seed=seed, learning=learning)
+        return V2Brain(dim, genome, seed=seed, learning=learning)
+
+    def start_fresh_brain(self, kind: Optional[str] = None):
+        """Replace the current brain with a brand-new one of the chosen kind (world respawns)."""
+        if kind is not None:
+            self.set_brain_kind(kind)
+        base = dict(BIO_DEFAULTS if self.brain_kind == "bio" else GENOME_DEFAULTS)
+        # keep eye settings from the previous genome when present
+        for key in ("eye_rays", "eye_fov", "eye_range"):
+            if key in self.brain.genome:
+                base[key] = self.brain.genome[key]
+        base.update(self.cfg.get("v2_genome") or {})
+        self.brain = self._new_brain(base)
+        self.apply_feature_config()
+        self.growth_events = []
+        self.last_growth_tick = None
+        self._reset_growth_window()
+        self.world.respawn()
+        self.life += 1
+        self._life = self._life_start()
+
+    def set_brain_kind(self, kind: str) -> None:
+        """Remember which learner the next *fresh* brain should use (does not replace the current one)."""
+        kind = "bio" if str(kind) == "bio" else "v2"
+        self.brain_kind = kind
+        self.cfg["v2_brain_kind"] = kind
+
+    def brain_kind_of(self) -> str:
+        return getattr(self.brain, "kind", "v2")
 
     def _life_start(self) -> Dict[str, Any]:
         return {"life": self.life, "start": self.tick, "reward": 0.0, "curiosity": 0.0,
@@ -248,7 +287,11 @@ class V2Runner:
         """Load a brain file (migrating / partially loading if needed); returns the report."""
         from core import brain_io
 
-        return brain_io.load_into_runner(self, path, restore_level=restore_level)
+        report = brain_io.load_into_runner(self, path, restore_level=restore_level)
+        kind = getattr(self.brain, "kind", "v2")
+        self.brain_kind = kind
+        self.cfg["v2_brain_kind"] = kind
+        return report
 
     # -------------------------------------------------------- stats
     def stats(self) -> Dict[str, Any]:
@@ -261,7 +304,8 @@ class V2Runner:
                 "longest": max((r["lifespan"] for r in self.lives), default=0),
                 "learning": b.learning, "updates": b.updates, "hidden": b.H, "wm_hidden": b.M,
                 "growths": len(self.growth_events), "episodic_on": self.episodic_on(),
-                "episodic": len(getattr(b, "episodic", []) or [])}
+                "episodic": len(getattr(b, "episodic", []) or []),
+                "brain_kind": self.brain_kind_of()}
 
     def to_dict(self) -> Dict[str, Any]:
         return {"seed": self.seed, "cfg": {k: v for k, v in self.cfg.items() if isinstance(v, (int, float, str, bool, type(None)))},
@@ -272,7 +316,14 @@ class V2Runner:
     def load(self, d: Dict[str, Any]) -> None:
         self.world.load(d.get("world") or {})
         if d.get("brain"):
-            self.brain = V2Brain.from_dict(d["brain"], seed=self.rng.randrange(2 ** 31))
+            data = d["brain"]
+            if data.get("kind") == "bio":
+                self.brain = BioBrain.from_dict(data, seed=self.rng.randrange(2 ** 31))
+                self.brain_kind = "bio"
+            else:
+                self.brain = V2Brain.from_dict(data, seed=self.rng.randrange(2 ** 31))
+                self.brain_kind = "v2"
+            self.cfg["v2_brain_kind"] = self.brain_kind
         self.life = int(d.get("life", 1))
         self.lives = list(d.get("lives") or [])
         self.tick = int(d.get("tick", 0))

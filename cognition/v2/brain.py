@@ -95,6 +95,8 @@ def _softmax(z):
 
 
 class V2Brain:
+    kind = "v2"
+
     def __init__(self, obs_dim: int, genome: Optional[Dict[str, Any]] = None, seed: Optional[int] = None,
                  learning: bool = True) -> None:
         g = dict(GENOME_DEFAULTS)

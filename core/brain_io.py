@@ -108,12 +108,13 @@ def build_header(runner) -> Dict[str, Any]:
         "format_version": FORMAT_VERSION,
         "app_version": __version__,
         "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "kind": "v2",
+        "kind": getattr(b, "kind", "v2"),
         "genome": dict(b.genome),
         "layout": {
             "obs_dim": int(b.obs_dim), "hidden": int(b.H), "wm_hidden": int(b.M), "n_act": int(N_ACT),
             "heads": [[name, int(n)] for name, n in HEADS], "eye_rays": int(b.genome["eye_rays"]),
-            "params": {k: list(v.shape) for k, v in b.p.items()},
+            "params": ({k: list(v.shape) for k, v in b.weight_arrays().items()}
+                       if hasattr(b, "weight_arrays") else {k: list(v.shape) for k, v in b.p.items()}),
         },
         "hyper": hyper,
         "curriculum": {"level": int(w.level), "max_level": int(runner.max_level)},
@@ -131,16 +132,22 @@ def write_brain(path: str, runner, include_optimizer: bool = True) -> str:
     b = runner.brain
     header = build_header(runner)
     header["optional"]["optimizer"] = bool(include_optimizer)
-    arrays: Dict[str, Any] = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.p.items()}
-    if b.slow is not None:
-        arrays.update({"s__" + k: np.asarray(v, dtype=float) for k, v in b.slow.items()})
-    if include_optimizer:
-        arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
-        arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
-    arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
-    if getattr(b, "obs_count", 0):
-        arrays.update({"n__mu": np.asarray(b.obs_mu, dtype=float), "n__var": np.asarray(b.obs_var, dtype=float),
-                       "n__count": np.array([int(b.obs_count)], dtype=np.int64)})
+    kind = getattr(b, "kind", "v2")
+    if kind == "bio":
+        arrays = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.weight_arrays().items()}
+        header["optional"]["optimizer"] = False
+        header["optional"]["slow_weights"] = False
+    else:
+        arrays = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.p.items()}
+        if b.slow is not None:
+            arrays.update({"s__" + k: np.asarray(v, dtype=float) for k, v in b.slow.items()})
+        if include_optimizer:
+            arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
+            arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
+        arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
+        if getattr(b, "obs_count", 0):
+            arrays.update({"n__mu": np.asarray(b.obs_mu, dtype=float), "n__var": np.asarray(b.obs_var, dtype=float),
+                           "n__count": np.array([int(b.obs_count)], dtype=np.int64)})
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
@@ -358,7 +365,9 @@ class BrainLoadReport:
     def summary_fa(self) -> str:
         h = self.header
         st, cur = h.get("stats") or {}, h.get("curriculum") or {}
+        kind_fa = "شبیه مغز زنده" if h.get("kind") == "bio" else "فعلی"
         lines = ["مغز بارگذاری شد.",
+                 "نوع مغز: %s" % kind_fa,
                  "نسخهٔ برنامه هنگام ذخیره: %s" % h.get("app_version", "؟"),
                  "سطح جهان: %s" % cur.get("level", "؟"),
                  "تعداد زندگی‌ها: %s" % st.get("lives", "؟"),
@@ -378,18 +387,36 @@ class BrainLoadReport:
 
 
 def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any], report: BrainLoadReport):
-    """Make a new V2Brain for the *current* world from file data (no side effects)."""
-    from cognition.v2.brain import V2Brain
-
+    """Make a new brain for the *current* world from file data (no side effects)."""
+    kind = str(header.get("kind") or "v2")
     genome = dict(header["genome"])
-    # alpha.10: files from before the learning aids keep exactly the behaviour they were trained with
-    for key in ("obs_norm", "adv_norm"):
-        genome.setdefault(key, False)
     obs_dim = int(runner.world.obs_dim(int(genome["eye_rays"])))
     old_dim = int((header.get("layout") or {}).get("obs_dim") or obs_dim)
     if old_dim != obs_dim:
         report.notes.append("چیدمان حسگرها در این نسخه فرق کرده است: تعداد ورودی‌ها از %d به %d رسیده." % (old_dim, obs_dim))
-    brain = V2Brain(obs_dim, genome, seed=runner.rng.randrange(2 ** 31), learning=bool(runner.cfg.get("v2_learning", True)))
+    learning = bool(runner.cfg.get("v2_learning", True))
+    seed = runner.rng.randrange(2 ** 31)
+    if kind == "bio":
+        from cognition.v2.bio_brain import BioBrain
+        # file genome wins for sizes; BioBrain fills bio defaults for missing keys
+        layout = header.get("layout") or {}
+        if layout.get("hidden"):
+            genome["hidden"] = int(layout["hidden"])
+        if layout.get("wm_hidden"):
+            genome["wm_hidden"] = int(layout["wm_hidden"])
+        brain = BioBrain(obs_dim, genome, seed=seed, learning=learning)
+        weights = {k[3:]: arrays[k] for k in arrays if k.startswith("p__")}
+        brain.load_weight_arrays(weights, report)
+        report.notes.append("نوع مغز: شبیه مغز زنده.")
+        stats = header.get("stats") or {}
+        brain.updates = int(stats.get("updates", 0) or 0)
+        return brain
+
+    from cognition.v2.brain import V2Brain
+    # alpha.10: files from before the learning aids keep exactly the behaviour they were trained with
+    for key in ("obs_norm", "adv_norm"):
+        genome.setdefault(key, False)
+    brain = V2Brain(obs_dim, genome, seed=seed, learning=learning)
     for prefix, target in (("p__", brain.p), ("s__", brain.slow), ("m__", brain.adam_m), ("v__", brain.adam_v)):
         if target is None:
             continue

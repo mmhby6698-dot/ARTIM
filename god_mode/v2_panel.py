@@ -55,6 +55,7 @@ class V2Panel:
         g.add("memory", "رویدادهای به‌یادمانده", "چند لحظهٔ غافلگیرکننده یا مهم را به یاد دارد و گاهی مرورشان می‌کند.")
         g.add("neurons", "تعداد نورون‌ها", "نورون‌های حافظهٔ موجود (و داخل پرانتز، نورون‌های بخش پیش‌بینی جهان). "
               "وقتی یادگیری‌اش مدتی جلو نرود، خودش چند نورون تازه می‌گیرد؛ حداکثر ۱۲۸.")
+        g.add("brain_kind", "نوع مغز", "مغز فعلی (یادگیری رایج) یا مغز شبیه مغز زنده (نورون پالس‌دار و یادگیری محلی).")
         g.add("time", "روز یا شب", "شب‌ها دید موجود ضعیف‌تر است.")
         g.add("feeling", "احساس لحظه‌ای", "عدد مثبت یعنی لذت و منفی یعنی درد.")
         g.add("mood", "حال او", "خلاصهٔ احساس لحظه‌ای.")
@@ -113,6 +114,19 @@ class V2Panel:
         c.pack(anchor="e", padx=8, pady=2)
         ui.tip(c, "لحظه‌هایی که غافلگیرکننده بوده‌اند یا درد و لذت زیادی داشته‌اند نگه داشته می‌شوند و در موقعیت مشابه "
                   "دوباره مرور می‌شوند، فقط برای بهتر فهمیدن جهان، نه برای دستور دادن به رفتار.")
+        brow = ttk.Frame(inter)
+        brow.pack(fill=tk.X, padx=6, pady=3)
+        self.v2_brain_kind_names = ("فعلی", "شبیه مغز زنده")
+        self.v2_brain_kind_combo = ttk.Combobox(
+            brow, state="readonly", values=self.v2_brain_kind_names, width=16, justify="right")
+        self.v2_brain_kind_combo.set(self.v2_brain_kind_names[0])
+        self.v2_brain_kind_combo.pack(side=tk.RIGHT)
+        ui.rtl_label(brow, "نوع مغز:").pack(side=tk.RIGHT, padx=4)
+        bb = ttk.Button(brow, text="مغز تازه با این نوع", command=self.gui_v2_fresh_brain)
+        bb.pack(side=tk.LEFT, padx=2)
+        ui.tip(self.v2_brain_kind_combo,
+               "فقط برای مغز تازه اثر دارد. مغز ذخیره‌شدهٔ شما نوع خودش را دارد و با بارگذاری درست باز می‌شود.")
+        ui.tip(bb, "جهان تازه می‌سازد و یک مغز صفرکیلومتر از نوع انتخاب‌شده می‌گذارد. آموخته‌های مغز قبلی نگه داشته نمی‌شود.")
         lrow = ttk.Frame(inter)
         lrow.pack(fill=tk.X, padx=6, pady=3)
         bl = ttk.Button(lrow, text="تنظیم سطح", command=self.gui_v2_set_level)
@@ -212,6 +226,26 @@ class V2Panel:
             on = bool(self.v2_memory_var.get())
             r.set_episodic(on)
             self.status_message = "حافظهٔ رویدادها روشن شد." if on else "حافظهٔ رویدادها خاموش شد."
+            self.update_stats()
+
+    def _selected_brain_kind(self):
+        name = self.v2_brain_kind_combo.get() if hasattr(self, "v2_brain_kind_combo") else self.v2_brain_kind_names[0]
+        return "bio" if name == "شبیه مغز زنده" else "v2"
+
+    def gui_v2_fresh_brain(self):
+        """Fresh world + brand-new brain of the selected kind (does not keep the old brain)."""
+        kind = self._selected_brain_kind()
+        # rebuild the engine without keeping the previous brain, then install the chosen kind
+        eng = self.engines.get("v2")
+        if eng is not None:
+            eng.config["v2_brain_kind"] = kind
+        self.new_world("v2", keep_brain=False)
+        r = self._v2()
+        if r is not None:
+            r.set_brain_kind(kind)
+            r.start_fresh_brain(kind)
+            label = "شبیه مغز زنده" if kind == "bio" else "فعلی"
+            self.status_message = "مغز تازه از نوع «%s» ساخته شد." % label
             self.update_stats()
 
     @staticmethod
@@ -500,6 +534,13 @@ class V2Panel:
         g.set("maxlevel", LEVEL_NAMES[st["max_level"]])
         g.set("neurons", "%s (پیش‌بینی: %s)%s" % (ui.integer(st["hidden"]), ui.integer(st["wm_hidden"]),
                                                   "، به سقف رسیده" if not r.can_grow() else ""))
+        kind = st.get("brain_kind", "v2")
+        g.set("brain_kind", "شبیه مغز زنده" if kind == "bio" else "فعلی")
+        want = "شبیه مغز زنده" if kind == "bio" else "فعلی"
+        if hasattr(self, "v2_brain_kind_combo") and self.v2_brain_kind_combo.get() != want:
+            # keep the combo on the *loaded/current* brain so the user sees what is running;
+            # choosing another type only matters when they press «مغز تازه»
+            pass
         self.v2_growth_line.config(text=self.v2_growth_text(r.growth_events))
         g.set("memory", ui.integer(st["episodic"]) if st["episodic_on"] else "خاموش")
         if bool(self.v2_memory_var.get()) != st["episodic_on"]:

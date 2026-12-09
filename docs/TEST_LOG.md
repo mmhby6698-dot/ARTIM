@@ -1,5 +1,17 @@
 # Test log
 
+## 2.0.0-alpha.11 (bio brain)
+
+`python -m unittest discover -s tests`
+
+| Python | Result |
+|---|---|
+| 3.13 | Ran 284 tests, OK |
+
+Six new tests in `tests/test_v2_bio_brain.py` (act/learn, growth, save/load round trip, old v2 files stay v2, kind switch, clone).
+
+
+
 ## 2.0.0-alpha.4 (single-organism only)
 
 `xvfb-run -a python -m unittest discover -s tests -t .`
