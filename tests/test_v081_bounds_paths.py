@@ -52,7 +52,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_version_is_declared_once(self):
         # bumped intentionally
-        self.assertEqual(__version__, "2.0.0-alpha.6")
+        self.assertEqual(__version__, "2.0.0-alpha.8")
 
 
 class PathTests(unittest.TestCase):

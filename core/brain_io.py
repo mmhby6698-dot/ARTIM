@@ -6,6 +6,8 @@ File = one ``.npz`` holding
   hyper-parameters, curriculum level, stats);
 * ``p__<name>`` - the weights (float64, exact), ``s__<name>`` the slow
   (consolidation) copy, ``m__/v__<name>`` the optimiser state (optional).
+* ``e__<field>`` - the episodic memory (format 2, alpha.8; optional): the
+  remembered windows flattened step by step plus one row per event.
 
 Rules
 -----
@@ -38,7 +40,7 @@ import numpy as np
 from core.version import __version__
 
 FORMAT_NAME = "artim-brain"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # 2 = alpha.8: reward head (wr, br) + optional episodic memory
 AUTOSAVE_SUBDIR = "autosaves"
 SHIPPED_BRAIN = os.path.join("brains", "v2_trained.npz")
 
@@ -116,6 +118,9 @@ def build_header(runner) -> Dict[str, Any]:
         "stats": {"age": int(w.age), "lives": int(runner.life), "ticks": int(runner.tick),
                   "updates": int(b.updates), "best_life": max((int(r.get("lifespan", 0)) for r in lives), default=int(w.age))},
         "optional": {"slow_weights": b.slow is not None, "optimizer": True},
+        # alpha.7: history of brain growth (optional; older files simply have none)
+        "growth": {"events": list(getattr(runner, "growth_events", []))[-200:]},
+        "episodic": {"events": len(getattr(b, "episodic", []) or [])},
     }
 
 
@@ -130,6 +135,7 @@ def write_brain(path: str, runner, include_optimizer: bool = True) -> str:
     if include_optimizer:
         arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
         arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
+    arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
@@ -168,6 +174,64 @@ def autosave(runner, keep: int = 5, directory: Optional[str] = None, tag: str = 
     return path
 
 
+# --------------------------------------------------------- episodic memory
+_STEP_FIELDS = ("x", "a_prev", "a", "a_vec", "r", "r_ext", "err", "done", "next_x")
+
+
+def pack_episodic(episodic, obs_dim: int, hidden: int) -> Dict[str, Any]:
+    """Flatten the episodic memory into ``e__*`` arrays (empty memory -> no arrays)."""
+    if not episodic:
+        return {}
+    from cognition.v2.brain import HEADS, N_ACT
+
+    steps = [tr for e in episodic for tr in e["win"]]
+    D = int(obs_dim)
+    out = {
+        "e__len": np.array([len(e["win"]) for e in episodic], dtype=np.int64),
+        "e__x": np.array([np.asarray(tr["x"], dtype=float) for tr in steps]).reshape(len(steps), D),
+        "e__a_prev": np.array([np.asarray(tr["a_prev"], dtype=float) for tr in steps]).reshape(len(steps), N_ACT),
+        "e__a": np.array([list(tr["a"]) for tr in steps], dtype=np.int64).reshape(len(steps), len(HEADS)),
+        "e__a_vec": np.array([np.asarray(tr["a_vec"], dtype=float) for tr in steps]).reshape(len(steps), N_ACT),
+        "e__r": np.array([float(tr.get("r", 0.0)) for tr in steps]),
+        "e__r_ext": np.array([float(tr.get("r_ext", 0.0)) for tr in steps]),
+        "e__err": np.array([float(tr.get("err", 0.0)) for tr in steps]),
+        "e__done": np.array([bool(tr.get("done", False)) for tr in steps]),
+        "e__has_next": np.array([tr.get("next_x") is not None for tr in steps]),
+        "e__next_x": np.array([np.asarray(tr["next_x"] if tr.get("next_x") is not None else tr["x"], dtype=float)
+                               for tr in steps]).reshape(len(steps), D),
+        "e__h0": np.array([np.asarray(e["h0"], dtype=float) for e in episodic]).reshape(len(episodic), int(hidden)),
+        "e__boot": np.array([float(e["boot"]) for e in episodic]),
+        "e__key": np.array([np.asarray(e["key"], dtype=float) for e in episodic]).reshape(len(episodic), D),
+        "e__surprise": np.array([float(e["surprise"]) for e in episodic]),
+    }
+    return out
+
+
+def unpack_episodic(arrays: Dict[str, Any], obs_dim: int, hidden: int) -> Optional[List[Dict[str, Any]]]:
+    """Rebuild the episodic memory; None if the file has none or it does not fit this brain."""
+    if "e__len" not in arrays:
+        return None
+    try:
+        lens = [int(n) for n in arrays["e__len"]]
+        if arrays["e__x"].shape[1] != int(obs_dim) or arrays["e__h0"].shape[1] != int(hidden):
+            return None
+        out, i = [], 0
+        for j, n in enumerate(lens):
+            win = []
+            for t in range(i, i + n):
+                win.append({"x": arrays["e__x"][t].astype(float), "a_prev": arrays["e__a_prev"][t].astype(float),
+                            "a": tuple(int(a) for a in arrays["e__a"][t]), "a_vec": arrays["e__a_vec"][t].astype(float),
+                            "r": float(arrays["e__r"][t]), "r_ext": float(arrays["e__r_ext"][t]),
+                            "err": float(arrays["e__err"][t]), "done": bool(arrays["e__done"][t]),
+                            "next_x": arrays["e__next_x"][t].astype(float) if bool(arrays["e__has_next"][t]) else None})
+            i += n
+            out.append({"win": win, "h0": arrays["e__h0"][j].astype(float), "boot": float(arrays["e__boot"][j]),
+                        "key": arrays["e__key"][j].astype(float), "surprise": float(arrays["e__surprise"][j])})
+        return out
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
 # -------------------------------------------------------------- migrations
 def _migrate_v0_to_v1(header: Dict[str, Any], arrays: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """v0 = the draft format of 2.0.0-alpha.4 development: ``meta`` + p__/s__ arrays."""
@@ -189,8 +253,33 @@ def _migrate_v0_to_v1(header: Dict[str, Any], arrays: Dict[str, Any]) -> Tuple[D
     return new, arrays
 
 
-# vN -> vN+1. Add ``MIGRATIONS[1] = _migrate_v1_to_v2`` when the format changes again.
-MIGRATIONS = {0: _migrate_v0_to_v1}
+def _migrate_v1_to_v2(header: Dict[str, Any], arrays: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """v1 (alpha.4 .. alpha.7) -> v2 (alpha.8): add the reward head as zeros (it predicts 0,
+    so every output of the old brain stays the same) and an empty episodic memory."""
+    header = dict(header)
+    header["format_version"] = 2
+    m = int(np.shape(arrays["p__bm1"])[0]) if "p__bm1" in arrays else int((header.get("layout") or {}).get("wm_hidden") or 0)
+    arrays = dict(arrays)
+    if m > 0 and "p__wr" not in arrays:
+        arrays["p__wr"] = np.zeros(m)
+        arrays["p__br"] = np.zeros(1)
+        if any(k.startswith("s__") for k in arrays):
+            arrays["s__wr"], arrays["s__br"] = np.zeros(m), np.zeros(1)
+        if any(k.startswith("m__") for k in arrays):
+            arrays["m__wr"], arrays["m__br"] = np.zeros(m), np.zeros(1)
+            arrays["v__wr"], arrays["v__br"] = np.zeros(m), np.zeros(1)
+    layout = dict(header.get("layout") or {})
+    params = dict(layout.get("params") or {})
+    if m > 0:
+        params.update({"wr": [m], "br": [1]})
+    layout["params"] = params
+    header["layout"] = layout
+    header.setdefault("episodic", {"events": 0})
+    return header, arrays
+
+
+# vN -> vN+1. Add ``MIGRATIONS[2] = _migrate_v2_to_v3`` when the format changes again.
+MIGRATIONS = {0: _migrate_v0_to_v1, 1: _migrate_v1_to_v2}
 
 
 def read_brain_file(path: str) -> Tuple[Dict[str, Any], Dict[str, Any], List[str]]:
@@ -206,7 +295,7 @@ def read_brain_file(path: str) -> Tuple[Dict[str, Any], Dict[str, Any], List[str
                 header = {"format_version": 0, "meta": json.loads(str(z["meta"]))}
             else:
                 raise BrainFileError("این فایل مغز ARTIM نیست (سرآیند ندارد).")
-            arrays = {k: np.array(z[k]) for k in files if k[:3] in ("p__", "s__", "m__", "v__")}
+            arrays = {k: np.array(z[k]) for k in files if k[:3] in ("p__", "s__", "m__", "v__", "e__")}
     except BrainFileError:
         raise
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, json.JSONDecodeError, EOFError) as exc:
@@ -320,6 +409,12 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
     stats = header.get("stats") or {}
     brain.updates = int(stats.get("updates", 0) or 0)
     brain.adam_t = int((header.get("hyper") or {}).get("adam_t", 0) or 0) if "m__Wx" in arrays else 0
+    episodic = unpack_episodic(arrays, brain.obs_dim, brain.H)
+    if episodic is not None:
+        brain.episodic = episodic
+        report.notes.append("حافظهٔ رویدادها: %d رویداد به یاد آورده شد." % len(episodic))
+    elif "e__len" in arrays:
+        report.notes.append("حافظهٔ رویدادهای این فایل با این مغز جور نبود و کنار گذاشته شد؛ بقیهٔ مغز سالم است.")
     return brain
 
 
@@ -335,6 +430,10 @@ def load_into_runner(runner, path: str, restore_level: bool = True) -> BrainLoad
     except Exception as exc:  # noqa: BLE001 - never leave the runner half-changed
         raise BrainFileError("ساخت مغز از این فایل ممکن نشد؛ مغز فعلی دست‌نخورده ماند. (%s)" % type(exc).__name__)
     runner.brain = brain
+    runner.growth_events = [dict(e) for e in ((header.get("growth") or {}).get("events") or []) if isinstance(e, dict)]
+    runner.last_growth_tick = runner.tick  # the minimum gap counts from the load
+    runner._reset_growth_window()
+    runner.apply_feature_config()  # a config switch (if set) wins over the file's genome
     cur = header.get("curriculum") or {}
     if restore_level:
         level = int(cur.get("level", runner.world.level) or 0)
