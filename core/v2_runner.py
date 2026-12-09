@@ -38,6 +38,11 @@ V2_RUN_DEFAULTS: Dict[str, Any] = {
     "v2_growth_min_gap": 100000,        # minimum ticks between two automatic growths
     "v2_growth_on_level_up": True,      # also grow when a new highest level is first reached
     "v2_growth_init_scale": 0.1,        # size of the new units' incoming weights (x normal init)
+    # alpha.8 optional learning extensions (None = keep what the brain / genome says)
+    "v2_imagination": None,             # True/False: imagined rollouts (imagination_k rollouts)
+    "v2_episodic": None,                # True/False: episodic memory of surprising events
+    "v2_imagination_k": 2,              # rollouts per round when switched on
+    "v2_episodic_size": 64,             # remembered events when switched on
 }
 GROWTH_REASONS_FA = {"plateau": "یادگیری به سقف رسیده بود", "level_up": "رسیدن به سطح تازه",
                      "manual": "دکمهٔ «رشد مغز»"}
@@ -56,6 +61,7 @@ class V2Runner:
         if cfg.get("v2_curiosity") is not None:
             genome["curiosity"] = float(cfg["v2_curiosity"])
         self.brain = self._new_brain(genome)
+        self.apply_feature_config()
         self.life = 1
         self.lives: List[Dict[str, Any]] = []
         self.max_level = self.world.level
@@ -164,6 +170,29 @@ class V2Runner:
                 and self.cfg["v2_brain_growth"] and self.cfg["v2_growth_on_level_up"] and self._gap_ok()):
             self.grow_brain(reason="level_up")
 
+    # ------------------------------------------- imagination / episodic memory
+    def apply_feature_config(self) -> None:
+        """Apply ``v2_imagination`` / ``v2_episodic`` from the config (if set) to the brain."""
+        if self.cfg.get("v2_imagination") is not None:
+            self.set_imagination(bool(self.cfg["v2_imagination"]))
+        if self.cfg.get("v2_episodic") is not None:
+            self.set_episodic(bool(self.cfg["v2_episodic"]))
+
+    def set_imagination(self, on: bool) -> None:
+        self.brain.genome["imagination_k"] = int(self.cfg.get("v2_imagination_k", 2)) if on else 0
+
+    def set_episodic(self, on: bool) -> None:
+        g = self.brain.genome
+        g["episodic_size"] = int(self.cfg.get("v2_episodic_size", 64)) if on else 0
+        if not on:
+            self.brain.episodic = []
+
+    def imagination_on(self) -> bool:
+        return int(self.brain.genome.get("imagination_k", 0) or 0) > 0
+
+    def episodic_on(self) -> bool:
+        return int(self.brain.genome.get("episodic_size", 0) or 0) > 0
+
     # -------------------------------------------------------- brain growth
     def _reset_growth_window(self) -> None:
         self._grow_hist: List[float] = []
@@ -241,7 +270,9 @@ class V2Runner:
                 "last_lifespans": [r["lifespan"] for r in self.lives[-10:]],
                 "longest": max((r["lifespan"] for r in self.lives), default=0),
                 "learning": b.learning, "updates": b.updates, "hidden": b.H, "wm_hidden": b.M,
-                "growths": len(self.growth_events)}
+                "growths": len(self.growth_events), "imagination": self.imagination_on(),
+                "imagined": int(getattr(b, "imagined_rollouts", 0)), "episodic_on": self.episodic_on(),
+                "episodic": len(getattr(b, "episodic", []) or [])}
 
     def to_dict(self) -> Dict[str, Any]:
         return {"seed": self.seed, "cfg": {k: v for k, v in self.cfg.items() if isinstance(v, (int, float, str, bool, type(None)))},

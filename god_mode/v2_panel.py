@@ -52,6 +52,8 @@ class V2Panel:
         g.add("life", "شمارهٔ زندگی", "هر بار که می‌میرد زندگی تازه‌ای شروع می‌شود و یادگیری‌اش می‌ماند.")
         g.add("level", "سطح جهان", "سختی جهان؛ خودکار بالا و پایین می‌شود.")
         g.add("maxlevel", "بالاترین سطحی که رسیده", "بیشترین سختی که تا حالا از پسش برآمده.")
+        g.add("imagine", "تخیل", "آیا موجود در ذهنش چند گام جلوتر را تمرین می‌کند؟ با تیک پایین روشن یا خاموش می‌شود.")
+        g.add("memory", "رویدادهای به‌یادمانده", "چند لحظهٔ غافلگیرکننده یا مهم را به یاد دارد و گاهی مرورشان می‌کند.")
         g.add("neurons", "تعداد نورون‌ها", "نورون‌های حافظهٔ موجود (و داخل پرانتز، نورون‌های بخش پیش‌بینی جهان). "
               "وقتی یادگیری‌اش مدتی جلو نرود، خودش چند نورون تازه می‌گیرد؛ حداکثر ۱۲۸.")
         g.add("time", "روز یا شب", "شب‌ها دید موجود ضعیف‌تر است.")
@@ -106,6 +108,18 @@ class V2Panel:
         bp = ttk.Button(prow, text="حذف نقطهٔ حضور", command=self.gui_v2_clear_presence)
         bp.pack(side=tk.RIGHT, expand=True, fill=tk.X, padx=2)
         ui.rtl_label(inter, "روی نقشه کلیک کنید تا نقطهٔ حضور شما همان‌جا بیفتد.", style="Hint.TLabel").pack(fill=tk.X, padx=8)
+        self.v2_imagine_var = tk.BooleanVar(value=False)
+        c = ttk.Checkbutton(inter, text="تخیل: تمرین در ذهن", variable=self.v2_imagine_var,
+                            command=self.gui_v2_toggle_imagination)
+        c.pack(anchor="e", padx=8, pady=2)
+        ui.tip(c, "موجود بعد از هر چند بار یادگیری، چند گام کوتاه را در ذهنش می‌سازد: با مدلی که از جهان یاد گرفته "
+                  "حدس می‌زند چه می‌شود و چه حسی دارد، و از آن تمرین می‌کند. کمی برنامه را کندتر می‌کند.")
+        self.v2_memory_var = tk.BooleanVar(value=False)
+        c = ttk.Checkbutton(inter, text="حافظهٔ رویدادهای مهم", variable=self.v2_memory_var,
+                            command=self.gui_v2_toggle_memory)
+        c.pack(anchor="e", padx=8, pady=2)
+        ui.tip(c, "لحظه‌هایی که غافلگیرکننده بوده‌اند یا درد و لذت زیادی داشته‌اند نگه داشته می‌شوند و در موقعیت مشابه "
+                  "دوباره مرور می‌شوند، فقط برای بهتر فهمیدن جهان، نه برای دستور دادن به رفتار.")
         lrow = ttk.Frame(inter)
         lrow.pack(fill=tk.X, padx=6, pady=3)
         bl = ttk.Button(lrow, text="تنظیم سطح", command=self.gui_v2_set_level)
@@ -198,6 +212,30 @@ class V2Panel:
                 ui.integer(e.get("tick", 0)), ui.integer(e.get("old_hidden", 0)), ui.integer(e.get("new_hidden", 0)),
                 GROWTH_REASONS_FA.get(e.get("reason"), e.get("reason", ""))))
         return "رشد مغز (%s بار):\n" % ui.integer(len(events)) + "\n".join(parts)
+
+    def gui_v2_toggle_imagination(self):
+        r = self._v2()
+        if r is not None:
+            on = bool(self.v2_imagine_var.get())
+            r.set_imagination(on)
+            self.status_message = "تخیل روشن شد." if on else "تخیل خاموش شد."
+            self.update_stats()
+
+    def gui_v2_toggle_memory(self):
+        r = self._v2()
+        if r is not None:
+            on = bool(self.v2_memory_var.get())
+            r.set_episodic(on)
+            self.status_message = "حافظهٔ رویدادها روشن شد." if on else "حافظهٔ رویدادها خاموش شد."
+            self.update_stats()
+
+    @staticmethod
+    def energy_text(energy, max_energy):
+        """"x / max" as one left-to-right run, clamped to [0, max] and rounded down, so it can
+        never read as more than the maximum (also on Windows, where Tk does not reorder RTL)."""
+        top = max(1.0, float(max_energy))
+        shown = int(math.floor(min(top, max(0.0, float(energy)))))
+        return ui.LRM + "%d / %d" % (shown, int(round(top))) + ui.LRM, shown
 
     def gui_v2_set_level(self):
         if self._v2():
@@ -459,7 +497,10 @@ class V2Panel:
         max_e = float(w.cfg.get("v2_max_energy", 200.0))
         frac = st["energy"] / max_e
         near = any(abs(p[0] - w.x) + abs(p[1] - w.y) <= int(w.cfg.get("v2_predator_radius", 5)) for p in w.predators)
-        g.set("energy", "%s از %s" % (ui.num(st["energy"], 0), ui.num(max_e, 0)), bar=st["energy"])
+        text, shown = self.energy_text(st["energy"], max_e)
+        if g.values["energy"]["bar"] is not None:
+            g.values["energy"]["bar"]["maximum"] = max_e
+        g.set("energy", text, bar=shown)
         if near:
             g.set("health", "در خطر: شکارچی نزدیک است", "Bad.TLabel")
         elif frac > 0.5:
@@ -475,6 +516,13 @@ class V2Panel:
         g.set("neurons", "%s (پیش‌بینی: %s)%s" % (ui.integer(st["hidden"]), ui.integer(st["wm_hidden"]),
                                                   "، به سقف رسیده" if not r.can_grow() else ""))
         self.v2_growth_line.config(text=self.v2_growth_text(r.growth_events))
+        g.set("imagine", ("روشن (%s بار)" % ui.integer(st["imagined"])) if st["imagination"] else "خاموش",
+              "Good.TLabel" if st["imagination"] else "Value.TLabel")
+        g.set("memory", ui.integer(st["episodic"]) if st["episodic_on"] else "خاموش")
+        if bool(self.v2_imagine_var.get()) != st["imagination"]:
+            self.v2_imagine_var.set(st["imagination"])
+        if bool(self.v2_memory_var.get()) != st["episodic_on"]:
+            self.v2_memory_var.set(st["episodic_on"])
         self.v2_level_hint.config(text="معنی این سطح: " + LEVEL_MEANING[st["level"]])
         g.set("time", ("شب" if w.is_night() else "روز") + (" و طوفان" if w.storm() else ""))
         g.set("feeling", ui.num(st["feeling"], 3, signed=True))
