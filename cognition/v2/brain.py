@@ -9,24 +9,17 @@ rule: actions are sampled from learned softmax heads.
 * critic:      V_t = wv . h_t + bv
 * world model: pred_{t+1} = Wm2 tanh(Wm1 [h_t, onehot(a_t)] + bm1) + bm2
                (predicts the next observation vector = identity embedding)
-* reward head: r_hat_t = wr . q_t + br  (q_t = world-model hidden layer), trained on
-               the real (external) reward only                        (alpha.8)
 * curiosity:   r_int = curiosity * min(cap, mse(pred, x_{t+1}))         ("error")
                or curiosity * max(0, slow_err - fast_err)             ("progress")
 * learning:    n-step advantage actor-critic (bootstrapped at the end of each
                window), truncated BPTT over the window, Adam, global-norm clip.
 
-Optional extensions (alpha.8, both generic learning rules, no behaviour is written):
-* imagination: after a real update, short rollouts are imagined from the real
-  post-observation state with the real previous action: actions come from the
-  current policy, the next observation from the world model, the reward from the
-  reward head, and a critic bootstrap closes each rollout. Only the actor and the
-  critic learn from them (the world model never learns from its own predictions).
+Optional extension (alpha.8/alpha.9, a generic learning rule, no behaviour is written):
 * episodic memory: windows that contain a surprising event (per step: prediction
   error + |real reward|) are kept; the most similar ones are replayed for the
-  critic, the world model and the reward head only (never the policy).
-* extra updates (replays of memory, imagination) scale the Adam *step* by their
-  weight and do not advance the lr-decay / consolidation counters.
+  critic and the world model only (never the policy).
+* extra updates (replays of memory) scale the Adam *step* by their weight and do
+  not advance the lr-decay / consolidation counters.
 """
 
 from __future__ import annotations
@@ -56,11 +49,9 @@ GENOME_DEFAULTS: Dict[str, Any] = {
     "curiosity_cap": 1.0, "curiosity_mode": "error", "grad_clip": 1.0,
     "eye_rays": 7, "eye_fov": 1.6, "eye_range": 8,
     # alpha.8 (all generic, all configurable)
-    "reward_coef": 1.0,               # weight of the reward-head loss (real reward only)
-    "imagination_k": 0,               # imagined rollouts per imagination round (0 = off)
-    "imagination_horizon": 8, "imagination_every": 4, "imagination_weight": 0.3,
     "episodic_size": 0,               # remembered events (0 = off)
     "episodic_k": 1, "episodic_weight": 0.3, "episodic_surprise": 0.05,
+    "episodic_every": 8,              # alpha.9: replay a memory only every N learning updates
 }
 GENOME_BOUNDS: Dict[str, Any] = {
     "hidden": (8, 128), "wm_hidden": (8, 128), "lr": (1e-4, 1e-2), "gamma": (0.8, 0.995),
@@ -117,8 +108,6 @@ class V2Brain:
             "wv": np.zeros(H), "bv": np.zeros(1),
             "Wm1": r.randn(M, H + N_ACT) / math.sqrt(H + N_ACT), "bm1": np.zeros(M),
             "Wm2": r.randn(D, M) * (0.1 / math.sqrt(M)), "bm2": np.zeros(D),
-            # alpha.8 reward head on the world model's hidden layer; zero = predicts 0 at first
-            "wr": np.zeros(M), "br": np.zeros(1),
         }
         for name, n in HEADS:
             # neutral init: zero logits => uniform policy (no built-in preference)
@@ -130,8 +119,7 @@ class V2Brain:
         self.replay: List[Any] = []
         # alpha.8 episodic memory: dicts {win, h0, boot, key, surprise}
         self.episodic: List[Dict[str, Any]] = []
-        self._imag_counter = 0
-        self.imagined_rollouts = 0
+        self._episodic_counter = 0
         self.adam_m = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_v = {k: np.zeros_like(v) for k, v in self.p.items()}
         self.adam_t = 0
@@ -194,7 +182,6 @@ class V2Brain:
             self.update(self.buffer, self.win_h0, boot)
             self.buffer = []
             self.win_h0 = self.h.copy()
-            self._maybe_imagine(x, self.h, self.a_prev)
         elif not self.learning and len(self.buffer) >= int(self.genome["window"]):
             self.buffer = []
         actions = []
@@ -207,7 +194,7 @@ class V2Brain:
         if not self.buffer:
             self.win_h0 = self.h.copy()
         # r = everything the learner is rewarded with (external + curiosity);
-        # r_ext = the real external reward alone (target of the reward head);
+        # r_ext = the real external reward alone (used for the per-event surprise);
         # err = this step's prediction error (per-event surprise for the episodic memory)
         self.buffer.append({"x": x, "a_prev": self.a_prev, "a": tuple(actions), "a_vec": a_vec,
                             "r": 0.0, "r_ext": 0.0, "err": 0.0, "done": False, "next_x": None})
@@ -296,7 +283,6 @@ class V2Brain:
         p, g = self.p, self.genome
         T = len(window)
         beta, cv, cm = float(g["entropy"]), float(g["value_coef"]), float(g["wm_coef"])
-        cr = float(g.get("reward_coef", 0.0) or 0.0)
         D = float(self.obs_dim)
         hs = [h0]
         loss = 0.0
@@ -336,29 +322,14 @@ class V2Brain:
             grads["wv"] += dv * h
             grads["bv"] += dv
             dh += dv * p["wv"]
-            # world model: only real transitions with a real next observation (imagined
-            # transitions have next_x None, so the model never learns from its own predictions)
-            has_next = not tr["done"] and tr["next_x"] is not None
-            # reward head: only real transitions (they carry r_ext; imagined ones do not)
-            has_r = cr > 0 and "r_ext" in tr
-            if has_next or has_r:
+            if not tr["done"] and tr["next_x"] is not None:
                 pred, q, u = self._wm(h, tr["a_vec"])
-                dq = np.zeros_like(q)
-                if has_next:
-                    e = pred - tr["next_x"]
-                    loss += 0.5 * cm * float(e.dot(e)) / D / T
-                    dpred = cm * e / D / T
-                    grads["Wm2"] += np.outer(dpred, q)
-                    grads["bm2"] += dpred
-                    dq += p["Wm2"].T.dot(dpred)
-                if has_r:
-                    er = float(p["wr"].dot(q) + p["br"][0]) - float(tr["r_ext"])
-                    loss += 0.5 * cr * er * er / T
-                    dr = cr * er / T
-                    grads["wr"] += dr * q
-                    grads["br"] += dr
-                    dq += dr * p["wr"]
-                dqz = dq * (1.0 - q * q)
+                e = pred - tr["next_x"]
+                loss += 0.5 * cm * float(e.dot(e)) / D / T
+                dpred = cm * e / D / T
+                grads["Wm2"] += np.outer(dpred, q)
+                grads["bm2"] += dpred
+                dqz = p["Wm2"].T.dot(dpred) * (1.0 - q * q)
                 grads["Wm1"] += np.outer(dqz, u)
                 grads["bm1"] += dqz
                 dh += p["Wm1"].T.dot(dqz)[: self.H]
@@ -405,8 +376,8 @@ class V2Brain:
 
         ``step_scale`` multiplies the *step* (the learning rate of this update), so
         a weight of 0.3 really means 30 % of a normal step (Adam would cancel a
-        scaled gradient). Extra updates (``main`` False: episodic replay,
-        imagination) do not advance ``adam_t``, ``updates`` (lr decay) or the
+        scaled gradient). Extra updates (``main`` False: episodic replay)
+        do not advance ``adam_t``, ``updates`` (lr decay) or the
         consolidation anchor; the moments are shared."""
         if step_scale <= 0:
             return
@@ -454,18 +425,21 @@ class V2Brain:
         size = int(g.get("episodic_size", 0) or 0)
         if size <= 0 or not window:
             return
-        # 1) replay the most similar remembered events: critic + world model + reward head only
+        # 1) replay the most similar remembered events: critic + world model only
+        self._episodic_counter += 1
         wgt = float(g.get("episodic_weight", 0.3) or 0.0)
-        for e in self.recall(window[-1]["x"], int(g.get("episodic_k", 1) or 0)):
-            _l, eg = self.loss_and_grads(e["win"], e["h0"], self.returns(e["win"], e["boot"]), policy_coef=0.0)
-            self.apply_grads(eg, step_scale=wgt, main=False)
+        every = max(1, int(g.get("episodic_every", 1) or 1))
+        if self._episodic_counter % every == 0:
+            for e in self.recall(window[-1]["x"], int(g.get("episodic_k", 1) or 0)):
+                _l, eg = self.loss_and_grads(e["win"], e["h0"], self.returns(e["win"], e["boot"]), policy_coef=0.0)
+                self.apply_grads(eg, step_scale=wgt, main=False)
         # 2) remember this window if one of its steps was surprising (per event, not the window's total)
         surprises = [self.step_surprise(tr) for tr in window]
         t_star = int(np.argmax(surprises))
         s_star = surprises[t_star]
         if s_star < float(g.get("episodic_surprise", 0.05)):
             return
-        for e in self.episodic:  # old memories fade slowly, so the store keeps refreshing
+        for e in self.episodic:  # stored events fade slowly, so the store keeps refreshing
             e["surprise"] *= 0.999
         self.episodic.append({"win": [dict(tr) for tr in window], "h0": np.array(h0, dtype=float),
                               "boot": float(bootstrap), "key": np.array(window[t_star]["x"], dtype=float),
@@ -473,57 +447,6 @@ class V2Brain:
         while len(self.episodic) > size:
             weakest = min(range(len(self.episodic)), key=lambda i: self.episodic[i]["surprise"])
             del self.episodic[weakest]
-
-    # ---------------------------------------------------- imagination (alpha.8)
-    def predict_reward(self, h, a_vec) -> float:
-        _pred, q, _u = self._wm(h, a_vec)
-        return float(self.p["wr"].dot(q) + self.p["br"][0])
-
-    def imagine_rollout(self, x0, h_prev, a_prev, horizon: int):
-        """One imagined trajectory that starts exactly where the real one is.
-
-        The first step re-computes the real post-observation state
-        ``core(x0, h_prev, a_prev)`` (real observation, real previous action), so
-        the imagined window can be trained with the same BPTT from ``h_prev``.
-        Returns (window, bootstrap value at the end)."""
-        window: List[Dict[str, Any]] = []
-        x = np.asarray(x0, dtype=float)
-        h = np.asarray(h_prev, dtype=float)
-        ap = np.asarray(a_prev, dtype=float)
-        for _ in range(int(horizon)):
-            hn = self._core(x, h, ap)
-            actions = []
-            for name, n in HEADS:
-                probs = _softmax(self.p["W_" + name].dot(hn) + self.p["b_" + name])
-                c = np.cumsum(probs)
-                actions.append(int(min(n - 1, np.searchsorted(c, self.rng.random_sample() * c[-1], side="right"))))
-            a_vec = self.action_vector(actions)
-            pred, q, _u = self._wm(hn, a_vec)
-            r_hat = float(np.clip(self.p["wr"].dot(q) + self.p["br"][0], -2.0, 2.0))
-            # no "r_ext" and next_x None: neither the world model nor the reward head learns from this
-            window.append({"x": x, "a_prev": ap, "a": tuple(actions), "a_vec": a_vec, "r": r_hat,
-                           "done": False, "next_x": None, "imagined": True})
-            x, h, ap = np.clip(pred, -5.0, 5.0), hn, a_vec
-        h_end = self._core(x, h, ap)
-        boot = float(self.p["wv"].dot(h_end) + self.p["bv"][0])
-        return window, boot
-
-    def _maybe_imagine(self, x, h_prev, a_prev) -> None:
-        g = self.genome
-        k = int(g.get("imagination_k", 0) or 0)
-        if k <= 0 or not self.learning:
-            return
-        self._imag_counter += 1
-        if self._imag_counter % max(1, int(g.get("imagination_every", 4) or 1)):
-            return
-        self._imag_start = (np.array(x, dtype=float), np.array(h_prev, dtype=float), np.array(a_prev, dtype=float))
-        wgt = float(g.get("imagination_weight", 0.3) or 0.0)
-        for _ in range(k):
-            win, boot = self.imagine_rollout(x, h_prev, a_prev, max(1, int(g.get("imagination_horizon", 8))))
-            rets = self.lambda_returns(win, self.values(win, h_prev), boot)
-            _l, ig = self.loss_and_grads(win, h_prev, rets)  # actor + critic (no wm / reward targets)
-            self.apply_grads(ig, step_scale=wgt, main=False)
-            self.imagined_rollouts += 1
 
     def consolidate(self) -> None:
         """Slow anchor = EMA of the weights; fast weights relax toward it."""
@@ -543,7 +466,7 @@ class V2Brain:
     def _param_shape(self, name: str, H: int, M: int):
         D, A = self.obs_dim, N_ACT
         shapes = {"Wx": (H, D), "Wh": (H, H), "Wa": (H, A), "bh": (H,), "wv": (H,), "bv": (1,),
-                  "Wm1": (M, H + A), "bm1": (M,), "Wm2": (D, M), "bm2": (D,), "wr": (M,), "br": (1,)}
+                  "Wm1": (M, H + A), "bm1": (M,), "Wm2": (D, M), "bm2": (D,)}
         for hn, n in HEADS:
             shapes["W_" + hn] = (n, H)
             shapes["b_" + hn] = (n,)
@@ -657,6 +580,4 @@ class V2Brain:
         other.slow = {k: v.copy() for k, v in self.slow.items()} if self.slow is not None else None
         other.replay = list(self.replay)
         other.episodic = list(self.episodic)
-        other._imag_counter = self._imag_counter
-        other.imagined_rollouts = self.imagined_rollouts
         return other

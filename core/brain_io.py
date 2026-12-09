@@ -40,7 +40,7 @@ import numpy as np
 from core.version import __version__
 
 FORMAT_NAME = "artim-brain"
-FORMAT_VERSION = 2  # 2 = alpha.8: reward head (wr, br) + optional episodic memory
+FORMAT_VERSION = 2  # 2 = alpha.8: optional episodic memory (alpha.8 also had a reward head, removed in alpha.9)
 AUTOSAVE_SUBDIR = "autosaves"
 SHIPPED_BRAIN = os.path.join("brains", "v2_trained.npz")
 
@@ -174,6 +174,10 @@ def autosave(runner, keep: int = 5, directory: Optional[str] = None, tag: str = 
     return path
 
 
+# Parts that alpha.8 wrote into format 2 and alpha.9 no longer uses (ignored on load).
+REMOVED_PARAMS = {"wr", "br"}
+
+
 # --------------------------------------------------------- episodic memory
 _STEP_FIELDS = ("x", "a_prev", "a", "a_vec", "r", "r_ext", "err", "done", "next_x")
 
@@ -254,8 +258,9 @@ def _migrate_v0_to_v1(header: Dict[str, Any], arrays: Dict[str, Any]) -> Tuple[D
 
 
 def _migrate_v1_to_v2(header: Dict[str, Any], arrays: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """v1 (alpha.4 .. alpha.7) -> v2 (alpha.8): add the reward head as zeros (it predicts 0,
-    so every output of the old brain stays the same) and an empty episodic memory."""
+    """v1 (alpha.4 .. alpha.7) -> v2 (alpha.8): mark the format and record an empty episodic
+    memory. alpha.8 stored a reward head (wr, br) in format 2; alpha.9 removed it again, and a
+    stored reward head is simply ignored (listed as unused), so every brain loads unchanged."""
     header = dict(header)
     header["format_version"] = 2
     m = int(np.shape(arrays["p__bm1"])[0]) if "p__bm1" in arrays else int((header.get("layout") or {}).get("wm_hidden") or 0)
@@ -405,7 +410,8 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
         for name in brain.slow:  # no slow copy in the file -> start the anchor at the loaded weights
             if "s__" + name not in arrays:
                 brain.slow[name] = brain.p[name].copy()
-    report.unused = sorted(k[3:] for k in arrays if k.startswith("p__") and k[3:] not in brain.p)
+    report.unused = sorted(k[3:] for k in arrays if k.startswith("p__") and k[3:] not in brain.p
+                           and k[3:] not in REMOVED_PARAMS)
     stats = header.get("stats") or {}
     brain.updates = int(stats.get("updates", 0) or 0)
     brain.adam_t = int((header.get("hyper") or {}).get("adam_t", 0) or 0) if "m__Wx" in arrays else 0
