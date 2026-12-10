@@ -24,7 +24,7 @@ if np is not None:
 
 
 def eats(learning, ticks=20000, seed=11):
-    r = V2Runner({"v2_size": 12, "v2_food_density": 0.06, "v2_learning": learning, "v2_auto_advance": False}, seed=seed)
+    r = V2Runner({"v2_size": 12, "v2_n_orgs": 1, "v2_food_density": 0.06, "v2_learning": learning, "v2_auto_advance": False}, seed=seed)
     for _ in range(ticks - 5000):
         r.step()
     before = r.world.counters.get("eat", 0)
@@ -35,7 +35,7 @@ def eats(learning, ticks=20000, seed=11):
 
 class V2WorldTests(unittest.TestCase):
     def test_symbols_are_sensed_and_emitted(self):
-        w = V2World({"v2_size": 16, "v2_symbol_ticks": 5}, seed=1)
+        w = V2World({"v2_size": 16, "v2_symbol_ticks": 5, "v2_n_orgs": 1}, seed=1)
         dim = w.obs_dim(7)
         self.assertEqual(len(w.observe(7)), dim)
         sym_at = 4 * 7 + 3 + 3 + 1 + 1 + 3
@@ -55,7 +55,7 @@ class V2WorldTests(unittest.TestCase):
             w.send_symbol(8)
 
     def test_levels_add_physics(self):
-        w = V2World({"v2_size": 24}, seed=2)
+        w = V2World({"v2_size": 24, "v2_n_orgs": 1}, seed=2)
         self.assertEqual(w.predators, [])
         self.assertFalse(any(v == STONE for v in w.cells))
         w.set_level(2)
@@ -66,7 +66,7 @@ class V2WorldTests(unittest.TestCase):
         self.assertEqual(w.predators, [])
 
     def test_presence_is_torus_aware_and_eye_sees_food(self):
-        w = V2World({"v2_size": 20}, seed=3)
+        w = V2World({"v2_size": 20, "v2_n_orgs": 1}, seed=3)
         w.cells = [0] * 400
         w.x, w.y, w.facing = 1, 10, 1  # facing east
         w.set_presence(19, 10)

@@ -59,7 +59,7 @@ class EcologyTests(unittest.TestCase):
         self.assertGreater(lo, 0)
 
     def test_sensor_layout_is_unchanged(self):
-        self.assertEqual(V2World({}, seed=1).obs_dim(7), 4 * 7 + 27)
+        self.assertEqual(V2World({}, seed=1).obs_dim(7), 4 * 7 + 27 + 10)
 
 
 class SeedTests(unittest.TestCase):

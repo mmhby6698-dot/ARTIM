@@ -113,11 +113,11 @@ class FileTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_stats_round_trip(self):
-        r = V2Runner({"v2_genome": {"obs_norm": True, "hidden": 8, "wm_hidden": 6}}, seed=1)
+        r = V2Runner({"v2_n_orgs": 1, "v2_genome": {"obs_norm": True, "hidden": 8, "wm_hidden": 6}}, seed=1)
         for _ in range(300):
             r.step()
         path = r.save_brain(os.path.join(self.dir, "n.npz"))
-        r2 = V2Runner({}, seed=2)
+        r2 = V2Runner({"v2_n_orgs": 1}, seed=2)
         r2.load_brain(path)
         self.assertTrue(r2.brain.genome["obs_norm"])
         np.testing.assert_allclose(r2.brain.obs_mu, r.brain.obs_mu)
@@ -125,7 +125,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(r2.brain.obs_count, r.brain.obs_count)
 
     def test_old_file_without_flags_stays_raw(self):
-        r = V2Runner({"v2_genome": {"hidden": 8, "wm_hidden": 6, "obs_norm": False}}, seed=1)
+        r = V2Runner({"v2_n_orgs": 1, "v2_genome": {"hidden": 8, "wm_hidden": 6, "obs_norm": False}}, seed=1)
         for _ in range(50):
             r.step()
         path = r.save_brain(os.path.join(self.dir, "old.npz"))
@@ -142,7 +142,7 @@ class FileTests(unittest.TestCase):
 
     @unittest.skipUnless(os.path.isfile(USER_BRAIN), "user brain file not on this machine")
     def test_user_brain_unchanged(self):
-        r = V2Runner({}, seed=4)
+        r = V2Runner({"v2_n_orgs": 1}, seed=4)
         r.load_brain(USER_BRAIN)
         self.assertFalse(r.brain.genome["obs_norm"])
         self.assertEqual(r.brain.obs_count, 0)

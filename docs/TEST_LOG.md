@@ -1,3 +1,9 @@
+## 2.0.0-alpha.12 (three organisms + communication)
+
+New tests in `tests/test_v2_multi_org.py`: three-organism step, hearing inputs, shared food rule, group predator rule, together-eating pleasure, bio removed / bio file rejected, old brain zero-pad logits identical.
+
+Bio brain tests removed with `cognition/v2/bio_brain.py`.
+
 # Test log
 
 ## 2.0.0-alpha.11 (bio brain)

@@ -16,7 +16,7 @@ HEAD_KEYS = ("move", "interact", "emit", "symbol")
 
 
 def small_runner(seed=5, **extra):
-    cfg = {"v2_size": 20, "v2_genome": {"hidden": 16, "wm_hidden": 12}}
+    cfg = {"v2_size": 20, "v2_n_orgs": 1, "v2_genome": {"hidden": 16, "wm_hidden": 12}}
     cfg.update(extra)
     return V2Runner(cfg, seed=seed)
 
@@ -210,7 +210,7 @@ class GrowthTests(unittest.TestCase):
         r = self.trained_runner(300)
         r.grow_brain()
         path = r.save_brain(os.path.join(self.dir, "grown.npz"))
-        r2 = small_runner(seed=77)
+        r2 = small_runner(seed=77, v2_n_orgs=1)
         report = r2.load_brain(path)
         self.assertTrue(report.fully_compatible, report.summary_fa())
         self.assertEqual((r2.brain.H, r2.brain.M), (24, 20))
@@ -223,11 +223,16 @@ class GrowthTests(unittest.TestCase):
             r2.step()
 
     def _check_file_brain(self, path, hidden):
-        r = V2Runner({}, seed=4)
+        r = V2Runner({"v2_n_orgs": 1}, seed=4)
         report = r.load_brain(path)
-        self.assertTrue(report.fully_compatible, report.summary_fa())
+        # alpha.12 adds hearing inputs; old files load with zero-padded new columns
+        self.assertIn("Wx", report.partial + report.exact)
         b = r.brain
         self.assertEqual(b.H, hidden)
+        old_dim = int((report.header.get("layout") or {}).get("obs_dim") or b.obs_dim)
+        if old_dim < b.obs_dim:
+            self.assertTrue(np.allclose(b.p["Wx"][:, old_dim:], 0.0))
+            self.assertTrue(np.allclose(b.p["Wm2"][old_dim:, :], 0.0))
         rng = np.random.RandomState(9)
         xs = [rng.rand(b.obs_dim) for _ in range(80)]
         before = rollout(b, xs)
@@ -235,9 +240,9 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual((ev["old_hidden"], ev["new_hidden"]), (hidden, hidden + 8))
         self.assert_same_outputs(before, rollout(b, xs))
         path2 = r.save_brain(os.path.join(self.dir, "grown_file.npz"))
-        r2 = V2Runner({}, seed=8)
+        r2 = V2Runner({"v2_n_orgs": 1}, seed=8)
         rep2 = r2.load_brain(path2)
-        self.assertTrue(rep2.fully_compatible)
+        self.assertTrue(rep2.fully_compatible, rep2.summary_fa())
         self.assertEqual(r2.brain.H, hidden + 8)
         self.assertEqual(r2.world.level, r.world.level)
         self.assert_same_outputs(before, rollout(r2.brain, xs))

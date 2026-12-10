@@ -160,9 +160,10 @@ class BrainIoTests(unittest.TestCase):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), brain_io.SHIPPED_BRAIN)
         if not os.path.exists(path):
             self.skipTest("no shipped brain")
-        r = V2Runner({}, seed=1)
+        r = V2Runner({"v2_n_orgs": 1}, seed=1)
         report = r.load_brain(path)
-        self.assertTrue(report.fully_compatible, report.summary_fa())
+        # hearing channels grew obs_dim; old weights kept, new columns zero
+        self.assertTrue("Wx" in report.partial or report.fully_compatible, report.summary_fa())
         for _ in range(200):
             r.step()
 

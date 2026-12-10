@@ -10,7 +10,8 @@ from tkinter import ttk
 
 from god_mode import ui_common as ui
 
-V2_CELL_COLORS = {1: ui.C_FOOD, 2: ui.C_TOXIC, 3: ui.C_STONE, 4: ui.C_WOOD, 5: ui.C_SEED, 6: ui.C_PLANT}
+V2_CELL_COLORS = {1: ui.C_FOOD, 2: ui.C_TOXIC, 3: ui.C_STONE, 4: ui.C_WOOD, 5: ui.C_SEED, 6: ui.C_PLANT, 7: "#1abc9c"}
+ORG_UI_COLORS = ("#3498db", "#e67e22", "#9b59b6")
 LEVEL_NAMES = ("سطح ۰", "سطح ۱", "سطح ۲", "سطح ۳", "سطح ۴")
 LEVEL_MEANING = (
     "فقط غذا و شما در جهان هستید؛ ساده‌ترین جهان.",
@@ -20,8 +21,11 @@ LEVEL_MEANING = (
     "دانه‌ها را می‌شود کاشت و غذا ساخت؛ سخت‌ترین جهان.",
 )
 V2_LEGEND = (
-    ("organism", ui.C_ORGANISM, "موجود، پیکانش جهت نگاه است"),
+    ("organism", ORG_UI_COLORS[0], "موجود ۱"),
+    ("organism", ORG_UI_COLORS[1], "موجود ۲"),
+    ("organism", ORG_UI_COLORS[2], "موجود ۳"),
     ("circle", ui.C_FOOD, "غذا"),
+    ("circle", "#1abc9c", "غذای مشترک (با هم باز می‌شود)"),
     ("circle", ui.C_TOXIC, "غذای سمی"),
     ("triangle", ui.C_PREDATOR, "شکارچی"),
     ("square", ui.C_STONE, "سنگ"),
@@ -41,7 +45,7 @@ class V2Panel:
     def _build_v2_tab(self, parent):
         sf = ui.ScrollFrame(parent)
         body = sf.body
-        ui.rtl_label(body, "موجود اصلی: یک موجود که از صفر یاد می‌گیرد", style="Title.TLabel").pack(fill=tk.X, padx=8, pady=(8, 2))
+        ui.rtl_label(body, "سه موجود روی یک زمین؛ ارتباط و با هم بودن شانس زنده ماندن را بیشتر می‌کند", style="Title.TLabel").pack(fill=tk.X, padx=8, pady=(8, 2))
 
         box = ttk.LabelFrame(body, text="وضعیت موجود")
         box.pack(fill=tk.X, padx=8, pady=4)
@@ -55,7 +59,7 @@ class V2Panel:
         g.add("memory", "رویدادهای به‌یادمانده", "چند لحظهٔ غافلگیرکننده یا مهم را به یاد دارد و گاهی مرورشان می‌کند.")
         g.add("neurons", "تعداد نورون‌ها", "نورون‌های حافظهٔ موجود (و داخل پرانتز، نورون‌های بخش پیش‌بینی جهان). "
               "وقتی یادگیری‌اش مدتی جلو نرود، خودش چند نورون تازه می‌گیرد؛ حداکثر ۱۲۸.")
-        g.add("brain_kind", "نوع مغز", "مغز فعلی (یادگیری رایج) یا مغز شبیه مغز زنده (نورون پالس‌دار و یادگیری محلی).")
+        g.add("which", "موجود انتخاب‌شده", "وضعیت و ذخیره/بارگذاری مغز برای همین موجود است.")
         g.add("time", "روز یا شب", "شب‌ها دید موجود ضعیف‌تر است.")
         g.add("feeling", "احساس لحظه‌ای", "عدد مثبت یعنی لذت و منفی یعنی درد.")
         g.add("mood", "حال او", "خلاصهٔ احساس لحظه‌ای.")
@@ -116,17 +120,16 @@ class V2Panel:
                   "دوباره مرور می‌شوند، فقط برای بهتر فهمیدن جهان، نه برای دستور دادن به رفتار.")
         brow = ttk.Frame(inter)
         brow.pack(fill=tk.X, padx=6, pady=3)
-        self.v2_brain_kind_names = ("فعلی", "شبیه مغز زنده")
-        self.v2_brain_kind_combo = ttk.Combobox(
-            brow, state="readonly", values=self.v2_brain_kind_names, width=16, justify="right")
-        self.v2_brain_kind_combo.set(self.v2_brain_kind_names[0])
-        self.v2_brain_kind_combo.pack(side=tk.RIGHT)
-        ui.rtl_label(brow, "نوع مغز:").pack(side=tk.RIGHT, padx=4)
-        bb = ttk.Button(brow, text="مغز تازه با این نوع", command=self.gui_v2_fresh_brain)
+        self.v2_org_names = ("موجود ۱", "موجود ۲", "موجود ۳")
+        self.v2_org_combo = ttk.Combobox(brow, state="readonly", values=self.v2_org_names, width=12, justify="right")
+        self.v2_org_combo.set(self.v2_org_names[0])
+        self.v2_org_combo.pack(side=tk.RIGHT)
+        self.v2_org_combo.bind("<<ComboboxSelected>>", lambda _e: self.gui_v2_select_org())
+        ui.rtl_label(brow, "موجود برای وضعیت و مغز:").pack(side=tk.RIGHT, padx=4)
+        ui.tip(self.v2_org_combo, "وضعیت، ذخیره و بارگذاری مغز برای همین موجود است. نقشه هر سه را نشان می‌دهد.")
+        bb = ttk.Button(brow, text="مغز تازه برای این موجود", command=self.gui_v2_fresh_brain)
         bb.pack(side=tk.LEFT, padx=2)
-        ui.tip(self.v2_brain_kind_combo,
-               "فقط برای مغز تازه اثر دارد. مغز ذخیره‌شدهٔ شما نوع خودش را دارد و با بارگذاری درست باز می‌شود.")
-        ui.tip(bb, "جهان تازه می‌سازد و یک مغز صفرکیلومتر از نوع انتخاب‌شده می‌گذارد. آموخته‌های مغز قبلی نگه داشته نمی‌شود.")
+        ui.tip(bb, "مغز موجود انتخاب‌شده را از صفر می‌سازد. بقیهٔ موجودها دست نمی‌خورند.")
         lrow = ttk.Frame(inter)
         lrow.pack(fill=tk.X, padx=6, pady=3)
         bl = ttk.Button(lrow, text="تنظیم سطح", command=self.gui_v2_set_level)
@@ -161,7 +164,7 @@ class V2Panel:
                           "یعنی شاید دارد چیزی را «می‌گوید».", style="Hint.TLabel", wraplength=390).pack(fill=tk.X, padx=8, pady=2)
         cols = ("sym", "who", "ago")
         self.v2_symbol_tree = ttk.Treeview(sym, columns=cols, show="headings", height=6)
-        for col, head, width in (("sym", "نماد", 70), ("who", "فرستنده", 90), ("ago", "چند گام پیش", 110)):
+        for col, head, width in (("sym", "نماد", 70), ("who", "فرستنده", 110), ("ago", "چند گام پیش", 110)):
             self.v2_symbol_tree.heading(col, text=head)
             self.v2_symbol_tree.column(col, width=width, anchor="center")
         self.v2_symbol_tree.pack(fill=tk.X, padx=8, pady=4)
@@ -228,24 +231,23 @@ class V2Panel:
             self.status_message = "حافظهٔ رویدادها روشن شد." if on else "حافظهٔ رویدادها خاموش شد."
             self.update_stats()
 
-    def _selected_brain_kind(self):
-        name = self.v2_brain_kind_combo.get() if hasattr(self, "v2_brain_kind_combo") else self.v2_brain_kind_names[0]
-        return "bio" if name == "شبیه مغز زنده" else "v2"
+    def gui_v2_select_org(self):
+        r = self._v2()
+        if r is None:
+            return
+        name = self.v2_org_combo.get() if hasattr(self, "v2_org_combo") else self.v2_org_names[0]
+        idx = self.v2_org_names.index(name) if name in self.v2_org_names else 0
+        r.select(idx)
+        self.status_message = "موجود %d انتخاب شد." % (idx + 1)
+        self.update_stats()
+        self.update_canvas()
 
     def gui_v2_fresh_brain(self):
-        """Fresh world + brand-new brain of the selected kind (does not keep the old brain)."""
-        kind = self._selected_brain_kind()
-        # rebuild the engine without keeping the previous brain, then install the chosen kind
-        eng = self.engines.get("v2")
-        if eng is not None:
-            eng.config["v2_brain_kind"] = kind
-        self.new_world("v2", keep_brain=False)
+        """Replace the selected organism's brain with a fresh one."""
         r = self._v2()
         if r is not None:
-            r.set_brain_kind(kind)
-            r.start_fresh_brain(kind)
-            label = "شبیه مغز زنده" if kind == "bio" else "فعلی"
-            self.status_message = "مغز تازه از نوع «%s» ساخته شد." % label
+            r.start_fresh_brain()
+            self.status_message = "مغز تازه برای موجود %d ساخته شد." % (r.selected + 1)
             self.update_stats()
 
     @staticmethod
@@ -432,7 +434,7 @@ class V2Panel:
                 if x0 + s < 0 or y0 + s < 0 or x0 > vw or y0 > vh:
                     continue
                 col = V2_CELL_COLORS.get(v, "#555")
-                if v in (1, 2):  # food / toxic: circle
+                if v in (1, 2, 7):  # food / toxic / shared: circle
                     self._item(("o", wx, wy), "oval", (x0 + pad, y0 + pad, x0 + s - pad, y0 + s - pad),
                                fill=col, outline="#1b1b1b" if s >= 8 else col)
                 elif v == 5:  # seed: small dot
@@ -451,28 +453,42 @@ class V2Panel:
             m = s * 0.35
             self._item(("presence",), "oval", (x0 - m, y0 - m, x0 + s + m, y0 + s + m),
                        outline=ui.C_PRESENCE, width=3, dash="" if visible else (3, 3))
-        # organism + eye rays
-        mx, my = cam.world_to_screen(w.x + 0.5, w.y + 0.5)
-        for i, (ang, dist, kind) in enumerate(list(w.last_rays or [])):
-            self._item(("ray", i), "line", (mx, my, mx + math.cos(ang) * dist * s, my + math.sin(ang) * dist * s),
-                       fill="#9aa5ad" if kind is None else "#f39c12", dash=(2, 2))
-        x0, y0 = cam.world_to_screen(w.x, w.y)
-        self._item(("org",), "rectangle", (x0, y0, x0 + s, y0 + s), fill=ui.C_ORGANISM, outline="black",
-                   width=2 if s >= 6 else 1)
-        ang = w.facing * math.pi / 2.0 - math.pi / 2.0
-        self._item(("arrow",), "line", (mx, my, mx + math.cos(ang) * s * 1.1, my + math.sin(ang) * s * 1.1),
-                   fill="black", width=2, arrow=tk.LAST)
-        recent = [e for e in w.symbol_log[-3:] if e["who"] == "organism" and w.tick - e["tick"] <= 3]
-        for i, e in enumerate(recent):
-            self._item(("sym", i), "text", (mx, my - s * 1.2), text=str(e["symbol"]), fill=ui.C_PREDATOR,
-                       font=(self.font_family, 12, "bold"))
+        # organisms + eye rays of the selected one
+        orgs = getattr(w, "orgs", None) or []
+        sel = getattr(w, "selected", 0)
+        if orgs:
+            sel_org = orgs[sel]
+            mx, my = cam.world_to_screen(sel_org.x + 0.5, sel_org.y + 0.5)
+            for i, (ang, dist, kind) in enumerate(list(sel_org.last_rays or [])):
+                self._item(("ray", i), "line", (mx, my, mx + math.cos(ang) * dist * s, my + math.sin(ang) * dist * s),
+                           fill="#9aa5ad" if kind is None else "#f39c12", dash=(2, 2))
+        for oi, org in enumerate(orgs):
+            if not org.alive:
+                continue
+            col = ORG_UI_COLORS[oi % len(ORG_UI_COLORS)]
+            x0, y0 = cam.world_to_screen(org.x, org.y)
+            width = 3 if oi == sel else (2 if s >= 6 else 1)
+            self._item(("org", oi), "rectangle", (x0, y0, x0 + s, y0 + s), fill=col, outline="black", width=width)
+            mx, my = cam.world_to_screen(org.x + 0.5, org.y + 0.5)
+            ang = org.facing * math.pi / 2.0 - math.pi / 2.0
+            self._item(("arrow", oi), "line", (mx, my, mx + math.cos(ang) * s * 1.1, my + math.sin(ang) * s * 1.1),
+                       fill="black", width=2, arrow=tk.LAST)
+        if orgs:
+            mx, my = cam.world_to_screen(orgs[sel].x + 0.5, orgs[sel].y + 0.5)
+            recent = [e for e in w.symbol_log[-5:] if e["who"] == "organism" and w.tick - e["tick"] <= 3]
+            for i, e in enumerate(recent):
+                self._item(("sym", i), "text", (mx, my - s * 1.2 - i * 10),
+                           text="%s:%s" % (e.get("org", "?"), e["symbol"]),
+                           fill=ui.C_PREDATOR, font=(self.font_family, 11, "bold"))
         if w.storm():
             self._item(("storm",), "rectangle", (0, 0, vw, 6), fill="#5d6d7e", outline="")
         # drop items that are no longer visible
         for key in list(self._map_pool):
             if key not in self._map_used:
                 c.delete(self._map_pool.pop(key))
-        c.tag_raise(self._map_pool.get(("org",))) if ("org",) in self._map_pool else None
+        key = ("org", getattr(w, "selected", 0))
+        if key in self._map_pool:
+            c.tag_raise(self._map_pool.get(key))
         if hasattr(self, "lbl_zoom"):
             self.lbl_zoom.config(text=ui.LRM + "%d%%" % cam.percent() + ui.LRM)
             if self.follow_var.get() != cam.follow:
@@ -534,13 +550,12 @@ class V2Panel:
         g.set("maxlevel", LEVEL_NAMES[st["max_level"]])
         g.set("neurons", "%s (پیش‌بینی: %s)%s" % (ui.integer(st["hidden"]), ui.integer(st["wm_hidden"]),
                                                   "، به سقف رسیده" if not r.can_grow() else ""))
-        kind = st.get("brain_kind", "v2")
-        g.set("brain_kind", "شبیه مغز زنده" if kind == "bio" else "فعلی")
-        want = "شبیه مغز زنده" if kind == "bio" else "فعلی"
-        if hasattr(self, "v2_brain_kind_combo") and self.v2_brain_kind_combo.get() != want:
-            # keep the combo on the *loaded/current* brain so the user sees what is running;
-            # choosing another type only matters when they press «مغز تازه»
-            pass
+        sel_i = int(st.get("selected", 0))
+        g.set("which", "موجود %d" % (sel_i + 1))
+        if hasattr(self, "v2_org_combo"):
+            want = self.v2_org_names[sel_i] if sel_i < len(self.v2_org_names) else self.v2_org_names[0]
+            if self.v2_org_combo.get() != want:
+                self.v2_org_combo.set(want)
         self.v2_growth_line.config(text=self.v2_growth_text(r.growth_events))
         g.set("memory", ui.integer(st["episodic"]) if st["episodic_on"] else "خاموش")
         if bool(self.v2_memory_var.get()) != st["episodic_on"]:
@@ -583,7 +598,10 @@ class V2Panel:
         tree = self.v2_symbol_tree
         tree.delete(*tree.get_children())
         for e in reversed(w.symbol_log[-14:]):
-            who = "شما" if e["who"] == "human" else "موجود"
+            if e["who"] == "human":
+                who = "شما"
+            else:
+                who = "موجود %d" % (int(e.get("org", 0)) + 1)
             tree.insert("", tk.END, values=(ui.LRM + str(e["symbol"]), who, ui.integer(max(0, w.tick - e["tick"]))))
         from core import brain_io
 

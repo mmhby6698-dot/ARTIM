@@ -132,7 +132,7 @@ class ImaginationMemoryTests(unittest.TestCase):
         path = r.save_brain(os.path.join(self.dir, "mem.npz"))
         r2 = small_runner(seed=77)
         rep = r2.load_brain(path)
-        self.assertTrue(rep.fully_compatible, rep.summary_fa())
+        self.assertTrue("Wx" in (rep.partial + rep.exact), rep.summary_fa())
         self.assertEqual(len(r2.brain.episodic), len(mem))
         for e1, e2 in zip(mem, r2.brain.episodic):
             self.assertTrue(np.array_equal(e1["h0"], e2["h0"]))
@@ -167,22 +167,29 @@ class ImaginationMemoryTests(unittest.TestCase):
 
     # ---------------------------------------------------- format migration
     def _old_file_loads(self, path):
-        r = V2Runner({}, seed=4)
+        r = V2Runner({"v2_n_orgs": 1}, seed=4)
         rep = r.load_brain(path)
-        self.assertTrue(rep.fully_compatible, rep.summary_fa())
+        self.assertTrue("Wx" in (rep.partial + rep.exact), rep.summary_fa())
         self.assertTrue(any("قالب 1 به قالب 2" in n for n in rep.notes), rep.notes)
         self.assertNotIn("wr", r.brain.p)
         self.assertEqual(r.brain.episodic, [])
         self.assertFalse(r.episodic_on())
-        # same weights as in the file, and the old outputs are unchanged
+        # overlapping weights match the file; new hearing columns are zero
         with np.load(path) as z:
             for k in z.files:
                 if k.startswith("p__") and k[3:] in r.brain.p:
-                    self.assertTrue(np.array_equal(z[k], r.brain.p[k[3:]]), k)
+                    src, cur = z[k], r.brain.p[k[3:]]
+                    if src.shape == cur.shape:
+                        self.assertTrue(np.array_equal(src, cur), k)
+                    else:
+                        sl = tuple(slice(0, min(a, b)) for a, b in zip(src.shape, cur.shape))
+                        self.assertTrue(np.array_equal(src[sl], cur[sl]), k)
+                        if k == "p__Wx" and cur.shape[1] > src.shape[1]:
+                            self.assertTrue(np.allclose(cur[:, src.shape[1]:], 0.0))
         for _ in range(100):
             r.step()
         out = r.save_brain(os.path.join(self.dir, "migrated.npz"))
-        r2 = V2Runner({}, seed=5)
+        r2 = V2Runner({"v2_n_orgs": 1}, seed=5)
         self.assertTrue(r2.load_brain(out).fully_compatible)
         return r
 
@@ -242,7 +249,7 @@ class ImaginationMemoryTests(unittest.TestCase):
         path, src = self._alpha8_file()
         r = small_runner(seed=9)
         rep = r.load_brain(path)
-        self.assertTrue(rep.fully_compatible, rep.summary_fa())
+        self.assertTrue("Wx" in (rep.partial + rep.exact), rep.summary_fa())
         self.assertNotIn("wr", r.brain.p)
         for k in src.brain.p:
             self.assertTrue(np.array_equal(src.brain.p[k], r.brain.p[k]), k)

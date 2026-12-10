@@ -60,7 +60,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_symbol_emission_drops_with_cost(self):
         def rate(cost, seed=5):
-            r = V2Runner({"v2_size": 12, "v2_food_density": 0.06, "v2_emit_cost": cost, "v2_auto_advance": False}, seed=seed)
+            r = V2Runner({"v2_n_orgs": 1, "v2_size": 12, "v2_food_density": 0.06, "v2_emit_cost": cost, "v2_auto_advance": False}, seed=seed)
             for _ in range(35000):
                 r.step()
             before = sum(v for k, v in r.world.counters.items() if k.startswith("emit_"))
@@ -77,7 +77,7 @@ class RetentionTests(unittest.TestCase):
         self.assertGreater(p[0] / p.sum(), 0.6)
 
     def test_curriculum_ignores_a_short_lucky_streak_and_regresses_on_collapse(self):
-        r = V2Runner({"v2_size": 12}, seed=6)
+        r = V2Runner({"v2_n_orgs": 1, "v2_size": 12}, seed=6)
 
         def fake(n, span):
             for _ in range(n):

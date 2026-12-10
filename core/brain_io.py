@@ -132,22 +132,18 @@ def write_brain(path: str, runner, include_optimizer: bool = True) -> str:
     b = runner.brain
     header = build_header(runner)
     header["optional"]["optimizer"] = bool(include_optimizer)
-    kind = getattr(b, "kind", "v2")
-    if kind == "bio":
-        arrays = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.weight_arrays().items()}
-        header["optional"]["optimizer"] = False
-        header["optional"]["slow_weights"] = False
-    else:
-        arrays = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.p.items()}
-        if b.slow is not None:
-            arrays.update({"s__" + k: np.asarray(v, dtype=float) for k, v in b.slow.items()})
-        if include_optimizer:
-            arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
-            arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
-        arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
-        if getattr(b, "obs_count", 0):
-            arrays.update({"n__mu": np.asarray(b.obs_mu, dtype=float), "n__var": np.asarray(b.obs_var, dtype=float),
-                           "n__count": np.array([int(b.obs_count)], dtype=np.int64)})
+    if getattr(b, "kind", "v2") == "bio":
+        raise BrainFileError("مغز شبیه مغز زنده در این نسخه حذف شده و دیگر ذخیره نمی‌شود.")
+    arrays = {"p__" + k: np.asarray(v, dtype=float) for k, v in b.p.items()}
+    if b.slow is not None:
+        arrays.update({"s__" + k: np.asarray(v, dtype=float) for k, v in b.slow.items()})
+    if include_optimizer:
+        arrays.update({"m__" + k: np.asarray(v, dtype=float) for k, v in b.adam_m.items()})
+        arrays.update({"v__" + k: np.asarray(v, dtype=float) for k, v in b.adam_v.items()})
+    arrays.update(pack_episodic(getattr(b, "episodic", []) or [], b.obs_dim, b.H))
+    if getattr(b, "obs_count", 0):
+        arrays.update({"n__mu": np.asarray(b.obs_mu, dtype=float), "n__var": np.asarray(b.obs_var, dtype=float),
+                       "n__count": np.array([int(b.obs_count)], dtype=np.int64)})
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
@@ -365,9 +361,10 @@ class BrainLoadReport:
     def summary_fa(self) -> str:
         h = self.header
         st, cur = h.get("stats") or {}, h.get("curriculum") or {}
-        kind_fa = "شبیه مغز زنده" if h.get("kind") == "bio" else "فعلی"
+        if h.get("kind") == "bio":
+            lines = ["این فایل مغز شبیه مغز زنده است و در این نسخه دیگر پشتیبانی نمی‌شود."]
+            return "\n".join(lines)
         lines = ["مغز بارگذاری شد.",
-                 "نوع مغز: %s" % kind_fa,
                  "نسخهٔ برنامه هنگام ذخیره: %s" % h.get("app_version", "؟"),
                  "سطح جهان: %s" % cur.get("level", "؟"),
                  "تعداد زندگی‌ها: %s" % st.get("lives", "؟"),
@@ -389,28 +386,18 @@ class BrainLoadReport:
 def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any], report: BrainLoadReport):
     """Make a new brain for the *current* world from file data (no side effects)."""
     kind = str(header.get("kind") or "v2")
+    if kind == "bio":
+        raise BrainFileError(
+            "این فایل مغز شبیه مغز زنده است. آن بخش از برنامه حذف شده و دیگر باز نمی‌شود."
+        )
     genome = dict(header["genome"])
     obs_dim = int(runner.world.obs_dim(int(genome["eye_rays"])))
     old_dim = int((header.get("layout") or {}).get("obs_dim") or obs_dim)
     if old_dim != obs_dim:
-        report.notes.append("چیدمان حسگرها در این نسخه فرق کرده است: تعداد ورودی‌ها از %d به %d رسیده." % (old_dim, obs_dim))
+        report.notes.append("چیدمان حسگرها در این نسخه فرق کرده است: تعداد ورودی‌ها از %d به %d رسیده. "
+                            "ورودی‌های تازه با وزن صفر شروع می‌شوند تا رفتار قبلی مغز عوض نشود." % (old_dim, obs_dim))
     learning = bool(runner.cfg.get("v2_learning", True))
     seed = runner.rng.randrange(2 ** 31)
-    if kind == "bio":
-        from cognition.v2.bio_brain import BioBrain
-        # file genome wins for sizes; BioBrain fills bio defaults for missing keys
-        layout = header.get("layout") or {}
-        if layout.get("hidden"):
-            genome["hidden"] = int(layout["hidden"])
-        if layout.get("wm_hidden"):
-            genome["wm_hidden"] = int(layout["wm_hidden"])
-        brain = BioBrain(obs_dim, genome, seed=seed, learning=learning)
-        weights = {k[3:]: arrays[k] for k in arrays if k.startswith("p__")}
-        brain.load_weight_arrays(weights, report)
-        report.notes.append("نوع مغز: شبیه مغز زنده.")
-        stats = header.get("stats") or {}
-        brain.updates = int(stats.get("updates", 0) or 0)
-        return brain
 
     from cognition.v2.brain import V2Brain
     # alpha.10: files from before the learning aids keep exactly the behaviour they were trained with
@@ -433,8 +420,10 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
                 if prefix == "p__":
                     report.exact.append(name)
             elif src.ndim == cur.ndim:
+                # Growing obs_dim (or hidden): start from ZEROS so new input columns
+                # do not inject random noise into a trained policy.
                 sl = tuple(slice(0, min(a, b)) for a, b in zip(src.shape, cur.shape))
-                merged = cur.copy()
+                merged = np.zeros_like(cur)
                 merged[sl] = src[sl]
                 target[name] = merged
                 if prefix == "p__":
@@ -450,12 +439,26 @@ def build_brain_from_file(runner, header: Dict[str, Any], arrays: Dict[str, Any]
     stats = header.get("stats") or {}
     brain.updates = int(stats.get("updates", 0) or 0)
     brain.adam_t = int((header.get("hyper") or {}).get("adam_t", 0) or 0) if "m__Wx" in arrays else 0
-    if "n__mu" in arrays and np.shape(arrays["n__mu"]) == (brain.obs_dim,) and np.shape(arrays.get("n__var")) == (brain.obs_dim,):
-        brain.obs_mu = arrays["n__mu"].astype(float).copy()
-        brain.obs_var = arrays["n__var"].astype(float).copy()
-        brain.obs_count = int(np.asarray(arrays.get("n__count", [0])).reshape(-1)[0])
-    elif "n__mu" in arrays:
-        report.notes.append("آمار ورودی‌های این فایل با حسگرهای این نسخه جور نبود و از نو شروع شد.")
+    if "n__mu" in arrays and np.ndim(arrays["n__mu"]) == 1:
+        src_mu = arrays["n__mu"].astype(float)
+        src_var = arrays.get("n__var")
+        if src_var is None or np.shape(src_var) != np.shape(src_mu):
+            report.notes.append("آمار ورودی‌های این فایل ناقص بود و از نو شروع شد.")
+        else:
+            src_var = src_var.astype(float)
+            if src_mu.shape[0] == brain.obs_dim:
+                brain.obs_mu = src_mu.copy()
+                brain.obs_var = src_var.copy()
+                brain.obs_count = int(np.asarray(arrays.get("n__count", [0])).reshape(-1)[0])
+            elif src_mu.shape[0] < brain.obs_dim:
+                brain.obs_mu = np.zeros(brain.obs_dim)
+                brain.obs_var = np.ones(brain.obs_dim)
+                brain.obs_mu[: src_mu.shape[0]] = src_mu
+                brain.obs_var[: src_var.shape[0]] = src_var
+                brain.obs_count = int(np.asarray(arrays.get("n__count", [0])).reshape(-1)[0])
+                report.notes.append("آمار ورودی‌های قدیمی نگه داشته شد؛ ورودی‌های تازه از صفر شروع شدند.")
+            else:
+                report.notes.append("آمار ورودی‌های این فایل با حسگرهای این نسخه جور نبود و از نو شروع شد.")
     episodic = unpack_episodic(arrays, brain.obs_dim, brain.H)
     if episodic is not None:
         brain.episodic = episodic
@@ -476,7 +479,7 @@ def load_into_runner(runner, path: str, restore_level: bool = True) -> BrainLoad
         raise
     except Exception as exc:  # noqa: BLE001 - never leave the runner half-changed
         raise BrainFileError("ساخت مغز از این فایل ممکن نشد؛ مغز فعلی دست‌نخورده ماند. (%s)" % type(exc).__name__)
-    runner.brain = brain
+    runner.brain = brain  # selected organism
     runner.growth_events = [dict(e) for e in ((header.get("growth") or {}).get("events") or []) if isinstance(e, dict)]
     runner.last_growth_tick = runner.tick  # the minimum gap counts from the load
     runner._reset_growth_window()
@@ -484,9 +487,16 @@ def load_into_runner(runner, path: str, restore_level: bool = True) -> BrainLoad
     cur = header.get("curriculum") or {}
     if restore_level:
         level = int(cur.get("level", runner.world.level) or 0)
+        runner.max_level = max(runner.max_level, int(cur.get("max_level", level) or level), level)
         runner.set_level(level, "brain_loaded")
-        runner.max_level = max(runner.max_level, int(cur.get("max_level", level) or level))
-    runner.world.respawn()
-    runner.life += 1
-    runner._life = runner._life_start()
+    sel = getattr(runner, "selected", 0)
+    runner.world.respawn(runner.world.orgs[sel])
+    if hasattr(runner, "lives_per_org"):
+        runner.lives_per_org[sel] += 1
+        if sel == 0:
+            runner.life = runner.lives_per_org[0]
+        runner._lives_cur[sel] = runner._life_start(sel)
+    else:
+        runner.life += 1
+        runner._life = runner._life_start()
     return report
