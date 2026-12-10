@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 from world import v2_world
-from world.v2_world import FOOD, STONE, V2World
+from world.v2_world import FOOD, STONE, WOOD, V2World
 
 if np is not None:
     from cognition.v2 import brain as v2_brain
@@ -59,9 +59,10 @@ class V2WorldTests(unittest.TestCase):
         self.assertEqual(w.predators, [])
         self.assertFalse(any(v == STONE for v in w.cells))
         w.set_level(2)
-        self.assertEqual(len(w.predators), 2)
+        self.assertEqual(len(w.predators), 4)  # alpha.13: doubled from 2
         w.set_level(3)
-        self.assertTrue(any(v == STONE for v in w.cells))
+        # alpha.13: stones/wood are gone from every level
+        self.assertFalse(any(v in (STONE, WOOD) for v in w.cells))
         w.set_level(0)
         self.assertEqual(w.predators, [])
 

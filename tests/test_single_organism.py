@@ -59,7 +59,7 @@ class SingleOrganismTests(unittest.TestCase):
     def test_version_is_current(self):
         from core.version import __version__
 
-        self.assertEqual(__version__, "2.0.0-alpha.12")
+        self.assertEqual(__version__, "2.0.0-alpha.13")
 
     def test_snapshot_round_trip_of_the_learner(self):
         import tempfile

@@ -356,6 +356,25 @@ class V2Runner:
                 "org_ages": [oo.age for oo in self.world.orgs],
                 "org_energy": [round(oo.energy, 1) for oo in self.world.orgs]}
 
+    def org_stats_table(self) -> List[Dict[str, Any]]:
+        """One row per organism for the «آمار هر سه موجود» table (display only)."""
+        out = []
+        w = self.world
+        for i, o in enumerate(w.orgs):
+            b = self.brains[i]
+            oc = w.org_counters[i] if i < len(w.org_counters) else {}
+            life = self.lives_per_org[i]
+            out.append({
+                "org": i, "alive": bool(o.alive), "energy": float(o.energy), "age": int(o.age),
+                "life": int(life), "deaths": max(0, int(life) - 1),
+                "neurons": int(getattr(b, "H", 0)), "pred_err": float(getattr(b, "err_fast", 0.0)),
+                "eat": int(oc.get("eat", 0)), "emit": int(oc.get("emit", 0)),
+                "eat_shared": int(oc.get("eat_shared", 0)),
+                "together_eat": int(oc.get("together_eat", 0)),
+                "group_blocked_predator": int(oc.get("group_blocked_predator", 0)),
+            })
+        return out
+
     def to_dict(self) -> Dict[str, Any]:
         return {"seed": self.seed,
                 "cfg": {k: v for k, v in self.cfg.items()

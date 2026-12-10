@@ -4,8 +4,14 @@ World *physics* only. Organisms get anonymous float vectors; the world never
 decides anything for them. Levels add physics, they never add rewards.
 
   L0 food + human presence point     L1 + toxic food, day/night
-  L2 + predator                       L3 + stones/wood (walls, shelter), storms
+  L2 + predator                       L3 + storms
   L4 + seeds / planting
+
+alpha.13: stones and wood are removed from the v2 world (and with them the
+shelter mechanic). The cell ids STONE=3 / WOOD=4 and the four "blocked
+neighbour" observation slots are kept so old brains keep the same input layout
+(those slots now always read 0). Old saves that contain stones/wood are cleaned
+on load.
 
 alpha.12: three organisms, local hearing of symbols, and physics that make
 being near others (and hearing them) useful — shared food, group safety from
@@ -19,7 +25,9 @@ import random
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 EMPTY, FOOD, TOXIC, STONE, WOOD, SEED, PLANT, SHARED = range(8)
-BLOCKING = (STONE, WOOD)
+# alpha.13: no blocking objects exist any more. The ids stay reserved so cell
+# numbering and the observation layout of existing brains do not change.
+BLOCKING: Tuple[int, ...] = ()
 # RGB-like colours seen by the eye (just numbers; no labels reach the brain)
 COLORS = {
     FOOD: (0.1, 0.9, 0.2), TOXIC: (0.6, 0.2, 0.7), STONE: (0.5, 0.5, 0.5), WOOD: (0.6, 0.4, 0.1),
@@ -42,7 +50,7 @@ V2_WORLD_DEFAULTS: Dict[str, Any] = {
     "v2_toxic_damage": 8.0, "v2_base_drain": 0.3, "v2_move_cost": 0.1, "v2_turn_cost": 0.02,
     "v2_emit_cost": 0.5, "v2_start_energy": 100.0, "v2_max_energy": 200.0, "v2_patches": 8,
     "v2_day_length": 300, "v2_night_fraction": 0.3, "v2_night_sight": 0.75,
-    "v2_presence_visible": True, "v2_predators": 2, "v2_predator_drain": 5.0, "v2_predator_radius": 5,
+    "v2_presence_visible": True, "v2_predators": 4, "v2_predator_drain": 5.0, "v2_predator_radius": 5,
     "v2_predator_approach": 0.6, "v2_block_density": 0.04, "v2_storm_period": 400,
     "v2_storm_length": 60, "v2_storm_drain": 0.5, "v2_seed_interval": 30, "v2_plant_delay": 80,
     "v2_feed_pleasure": 1.0, "v2_feed_energy": 10.0, "v2_punish_pain": 1.0, "v2_symbol_ticks": 60,
@@ -178,6 +186,7 @@ class V2World:
         self.patches = [(self.rng.randrange(n), self.rng.randrange(n)) for _ in range(int(c["v2_patches"]))]
         self.n_orgs = max(1, int(c.get("v2_n_orgs", 3)))
         self.orgs: List[OrgState] = [OrgState(i) for i in range(self.n_orgs)]
+        self.org_counters: List[Dict[str, int]] = [{} for _ in range(self.n_orgs)]
         self.hearing = HearingField(
             radius=float(c.get("v2_hear_radius", 8.0)),
             duration=int(c.get("v2_hear_duration", 6)),
@@ -279,6 +288,10 @@ class V2World:
     def _count(self, key: str, k: int = 1) -> None:
         self.counters[key] = self.counters.get(key, 0) + k
 
+    def _count_org(self, org: OrgState, key: str, k: int = 1) -> None:
+        d = self.org_counters[org.id]
+        d[key] = d.get(key, 0) + k
+
     def _random_empty(self) -> int:
         n2 = self.size * self.size
         occupied = {(o.x, o.y) for o in self.orgs if o.alive}
@@ -352,15 +365,8 @@ class V2World:
         while len(self.predators) < want_pred:
             self.predators.append([self.rng.randrange(n), self.rng.randrange(n)])
         del self.predators[want_pred:]
-        blocks = sum(1 for v in cells if v in BLOCKING)
-        if level >= 3:
-            want = int(float(self.cfg["v2_block_density"]) * n * n)
-            for _ in range(max(0, want - blocks)):
-                cells[self._random_empty()] = self.rng.choice(BLOCKING)
-        else:
-            for i, v in enumerate(cells):
-                if v in BLOCKING:
-                    cells[i] = EMPTY
+        # alpha.13: stones/wood never spawn; scrub any left over from older states
+        self._scrub_removed_items()
         if level < 4:
             for i, v in enumerate(cells):
                 if v in (SEED, PLANT):
@@ -369,13 +375,17 @@ class V2World:
             for org in self.orgs:
                 if org.carry == SEED:
                     org.carry = EMPTY
-        if level < 3:
-            for org in self.orgs:
-                if org.carry in BLOCKING:
-                    org.carry = EMPTY
         # seed some shared food patches (alpha.12)
         self._ensure_shared_food()
         self._count("level_set")
+
+    def _scrub_removed_items(self) -> None:
+        for i, v in enumerate(self.cells):
+            if v in (STONE, WOOD):
+                self.cells[i] = EMPTY
+        for org in self.orgs:
+            if org.carry in (STONE, WOOD):
+                org.carry = EMPTY
 
     def _ensure_shared_food(self) -> None:
         density = float(self.cfg.get("v2_shared_food_density", 0.0))
@@ -593,6 +603,7 @@ class V2World:
                 cells[here] = EMPTY
                 org.energy = min(float(c["v2_max_energy"]), org.energy + float(c["v2_food_energy"]))
                 self._count("eat")
+                self._count_org(org, "eat")
                 ate = True
             elif cell == SHARED:
                 need = int(c.get("v2_shared_min_orgs", 2))
@@ -600,6 +611,7 @@ class V2World:
                     cells[here] = EMPTY
                     org.energy = min(float(c["v2_max_energy"]), org.energy + float(c["v2_food_energy"]))
                     self._count("eat_shared")
+                    self._count_org(org, "eat_shared")
                     ate = True
                 else:
                     self._count("shared_locked")
@@ -613,6 +625,7 @@ class V2World:
                 bonus = float(c.get("v2_together_eat_bonus", 0.35)) * min(2, len(self.neighbours_of(org)))
                 together_bonus = bonus
                 self._count("together_eat")
+                self._count_org(org, "together_eat")
 
             dx, dy = DIRS[org.facing]
             front = ((org.y + dy) % n) * n + (org.x + dx) % n
@@ -648,6 +661,7 @@ class V2World:
                 if len(self.symbol_log) > 500:
                     del self.symbol_log[:-500]
                 self._count("emit_%d" % sym)
+                self._count_org(org, "emit")
 
             # stash e0 and bonus on org temporarily via last_reward field slot before world tick
             org._e0 = e0
@@ -833,10 +847,9 @@ class V2World:
                 for o in living:
                     dx, dy = self.delta(o.x, o.y, p[0], p[1])
                     if abs(dx) + abs(dy) <= 1:
-                        if self.sheltered(o.x, o.y):
-                            self._count("shelter_blocked_predator")
-                        elif protect and self.neighbours_of(o):
+                        if protect and self.neighbours_of(o):
                             self._count("group_blocked_predator")
+                            self._count_org(o, "group_blocked_predator")
                         else:
                             o.energy -= float(c["v2_predator_drain"])
                             self._count("predator_contact")
@@ -845,14 +858,7 @@ class V2World:
             for o in self.orgs:
                 if not o.alive:
                     continue
-                if self.sheltered(o.x, o.y):
-                    self._count("storm_sheltered")
-                else:
-                    o.energy -= float(c["v2_storm_drain"])
-        if self.level >= 3:
-            for o in self.orgs:
-                if o.alive and self.sheltered(o.x, o.y):
-                    self._count("sheltered_ticks")
+                o.energy -= float(c["v2_storm_drain"])
 
     # ----------------------------------------------------------- persist
     def to_dict(self) -> Dict[str, Any]:
@@ -862,6 +868,7 @@ class V2World:
             "plants": {str(k): v for k, v in self.plants.items()},
             "presence": list(self.presence) if self.presence else None,
             "counters": dict(self.counters),
+            "org_counters": [dict(d) for d in self.org_counters],
             "orgs": [[o.x, o.y, o.facing, o.energy, o.carry, o.age, o.alive] for o in self.orgs],
             # legacy single-org field for old readers
             "org": [self.orgs[0].x, self.orgs[0].y, self.orgs[0].facing,
@@ -882,6 +889,9 @@ class V2World:
         p = d.get("presence")
         self.presence = (int(p[0]), int(p[1])) if p else None
         self.counters = dict(d.get("counters") or {})
+        oc = d.get("org_counters") or []
+        for i in range(min(len(oc), self.n_orgs)):
+            self.org_counters[i] = {str(k): int(v) for k, v in (oc[i] or {}).items()}
         orgs = d.get("orgs")
         if orgs:
             for i, row in enumerate(orgs):
@@ -903,3 +913,9 @@ class V2World:
             self.patches = [tuple(p) for p in d["patches"]]
         if "selected" in d:
             self.selected = max(0, min(self.n_orgs - 1, int(d["selected"])))
+        self._scrub_removed_items()  # alpha.13: old saves may still hold stones/wood
+        # alpha.13: a save from before the predator doubling gets the new count
+        want_pred = int(self.cfg["v2_predators"]) if self.level >= 2 else 0
+        while len(self.predators) < want_pred:
+            self.predators.append([self.rng.randrange(self.size), self.rng.randrange(self.size)])
+        del self.predators[want_pred:]

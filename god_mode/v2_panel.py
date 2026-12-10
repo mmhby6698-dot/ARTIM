@@ -10,14 +10,17 @@ from tkinter import ttk
 
 from god_mode import ui_common as ui
 
-V2_CELL_COLORS = {1: ui.C_FOOD, 2: ui.C_TOXIC, 3: ui.C_STONE, 4: ui.C_WOOD, 5: ui.C_SEED, 6: ui.C_PLANT, 7: "#1abc9c"}
+V2_CELL_COLORS = {1: ui.C_FOOD, 2: ui.C_TOXIC, 5: ui.C_SEED, 6: ui.C_PLANT, 7: "#1abc9c"}
 ORG_UI_COLORS = ("#3498db", "#e67e22", "#9b59b6")
+ORG_MARKER_MIN_PX = 20.0   # alpha.13: organisms never shrink below this on screen
+ORG_OUTLINE = "#111111"
+ORG_SELECTED_RING = "#f1c40f"   # gold ring around the selected organism
 LEVEL_NAMES = ("سطح ۰", "سطح ۱", "سطح ۲", "سطح ۳", "سطح ۴")
 LEVEL_MEANING = (
     "فقط غذا و شما در جهان هستید؛ ساده‌ترین جهان.",
     "غذای سمی و شب و روز هم اضافه شده است.",
     "شکارچی‌ها آمده‌اند و باید از آن‌ها دور بماند.",
-    "سنگ، چوب، پناه و طوفان هم هست.",
+    "طوفان‌ها هم شروع می‌شوند.",
     "دانه‌ها را می‌شود کاشت و غذا ساخت؛ سخت‌ترین جهان.",
 )
 V2_LEGEND = (
@@ -28,9 +31,6 @@ V2_LEGEND = (
     ("circle", "#1abc9c", "غذای مشترک (با هم باز می‌شود)"),
     ("circle", ui.C_TOXIC, "غذای سمی"),
     ("triangle", ui.C_PREDATOR, "شکارچی"),
-    ("square", ui.C_STONE, "سنگ"),
-    ("square", ui.C_WOOD, "چوب"),
-    ("dashed", "#555555", "پناه (جای دورِ بسته)"),
     ("dot", ui.C_SEED, "دانه"),
     ("square", ui.C_PLANT, "گیاه در حال رشد"),
     ("ring", ui.C_PRESENCE, "نقطهٔ حضور شما"),
@@ -66,6 +66,46 @@ class V2Panel:
         g.frame.pack(fill=tk.X, padx=6, pady=4)
         self.v2_level_hint = ui.rtl_label(box, "", style="Hint.TLabel")
         self.v2_level_hint.pack(fill=tk.X, padx=8, pady=(0, 4))
+
+        # alpha.13: stats of all three organisms side by side
+        allbox = ttk.LabelFrame(body, text="آمار هر سه موجود")
+        allbox.pack(fill=tk.X, padx=8, pady=4)
+        self.v2_all_rows = (
+            ("energy", "انرژی"),
+            ("age", "سن این زندگی (گام)"),
+            ("life", "شمارهٔ زندگی"),
+            ("deaths", "تعداد مرگ‌ها"),
+            ("neurons", "نورون‌ها"),
+            ("pred_err", "خطای پیش‌بینی"),
+            ("eat", "غذای خورده‌شده"),
+            ("emit", "نمادهای فرستاده‌شده"),
+            ("eat_shared", "غذای مشترک خورده‌شده"),
+            ("together_eat", "غذا خوردن کنار بقیه"),
+            ("group_blocked_predator", "جلوگیری از شکارچی با کنار هم بودن"),
+        )
+        tbl = ttk.Frame(allbox)
+        tbl.pack(fill=tk.X, padx=6, pady=4)
+        ttk.Label(tbl, text="", width=22, anchor="e").grid(row=0, column=3, sticky="e")
+        self.v2_all_headers = []
+        for oi in range(3):
+            h = tk.Label(tbl, text="موجود %d" % (oi + 1), fg="white", bg=ORG_UI_COLORS[oi],
+                         font=(self.font_family, 10, "bold"), padx=4, pady=2)
+            h.grid(row=0, column=2 - oi, sticky="ew", padx=1)
+            self.v2_all_headers.append(h)
+        self.v2_all_cells = {}
+        for ri, (key, label) in enumerate(self.v2_all_rows, start=1):
+            ui.rtl_label(tbl, label, style="Hint.TLabel", wraplength=170).grid(row=ri, column=3, sticky="e", padx=(4, 2), pady=1)
+            for oi in range(3):
+                lab = tk.Label(tbl, text="—", anchor="center", fg=ORG_UI_COLORS[oi],
+                               font=(self.font_family, 10, "bold"))
+                lab.grid(row=ri, column=2 - oi, sticky="ew", padx=1)
+                self.v2_all_cells[(key, oi)] = lab
+        tbl.columnconfigure(3, weight=2)
+        for c in range(3):
+            tbl.columnconfigure(c, weight=1)
+        ui.rtl_label(allbox, "شمارنده‌ها از ابتدای این جهان یا از آخرین بارگذاری شمرده می‌شوند. "
+                             "انتخابگر پایین فقط برای نمایش وضعیت بالا و ذخیره/بارگذاری مغز است.",
+                     style="Hint.TLabel", wraplength=390).pack(fill=tk.X, padx=8, pady=(0, 4))
 
         learn = ttk.LabelFrame(body, text="چه چیزی یاد می‌گیرد؟")
         learn.pack(fill=tk.X, padx=8, pady=4)
@@ -440,7 +480,7 @@ class V2Panel:
                 elif v == 5:  # seed: small dot
                     m = s * 0.3
                     self._item(("o", wx, wy), "oval", (x0 + m, y0 + m, x0 + s - m, y0 + s - m), fill=col, outline="")
-                else:  # stone, wood, plant: square
+                else:  # plant (and any unknown item): square
                     self._item(("o", wx, wy), "rectangle", (x0 + pad / 2, y0 + pad / 2, x0 + s - pad / 2, y0 + s - pad / 2),
                                fill=col, outline="#1b1b1b" if s >= 8 else col)
         for i, p in enumerate(w.predators):
@@ -462,17 +502,34 @@ class V2Panel:
             for i, (ang, dist, kind) in enumerate(list(sel_org.last_rays or [])):
                 self._item(("ray", i), "line", (mx, my, mx + math.cos(ang) * dist * s, my + math.sin(ang) * dist * s),
                            fill="#9aa5ad" if kind is None else "#f39c12", dash=(2, 2))
+        # alpha.13: organisms are drawn big enough to see at every zoom (at least
+        # ORG_MARKER_MIN_PX across), in their own colour with a dark outline and
+        # their number, and lifted above everything else at the end.
+        top_items = []
         for oi, org in enumerate(orgs):
             if not org.alive:
                 continue
             col = ORG_UI_COLORS[oi % len(ORG_UI_COLORS)]
-            x0, y0 = cam.world_to_screen(org.x, org.y)
-            width = 3 if oi == sel else (2 if s >= 6 else 1)
-            self._item(("org", oi), "rectangle", (x0, y0, x0 + s, y0 + s), fill=col, outline="black", width=width)
             mx, my = cam.world_to_screen(org.x + 0.5, org.y + 0.5)
+            m = max(s * 1.15, ORG_MARKER_MIN_PX)
+            h = m / 2.0
+            ow = 3 if oi == sel else 2
+            if oi == sel:  # gold ring marks the selected organism
+                self._item(("orghalo", oi), "oval", (mx - h - 4, my - h - 4, mx + h + 4, my + h + 4),
+                           fill="", outline=ORG_SELECTED_RING, width=3)
+                top_items.append(("orghalo", oi))
+            self._item(("org", oi), "oval", (mx - h, my - h, mx + h, my + h),
+                       fill=col, outline=ORG_OUTLINE, width=ow)
+            # facing arrow just outside the marker
             ang = org.facing * math.pi / 2.0 - math.pi / 2.0
-            self._item(("arrow", oi), "line", (mx, my, mx + math.cos(ang) * s * 1.1, my + math.sin(ang) * s * 1.1),
-                       fill="black", width=2, arrow=tk.LAST)
+            self._item(("arrow", oi), "line",
+                       (mx + math.cos(ang) * (h + 1), my + math.sin(ang) * (h + 1),
+                        mx + math.cos(ang) * (h + max(7.0, s * 0.7)), my + math.sin(ang) * (h + max(7.0, s * 0.7))),
+                       fill=ORG_OUTLINE, width=3, arrow=tk.LAST, arrowshape=(9, 11, 4))
+            fsize = max(8, int(m * 0.5))
+            self._item(("orgnum", oi), "text", (mx, my), text=str(oi + 1), fill="white",
+                       font=(self.font_family, fsize, "bold"))
+            top_items.extend([("org", oi), ("arrow", oi), ("orgnum", oi)])
         if orgs:
             mx, my = cam.world_to_screen(orgs[sel].x + 0.5, orgs[sel].y + 0.5)
             recent = [e for e in w.symbol_log[-5:] if e["who"] == "organism" and w.tick - e["tick"] <= 3]
@@ -482,13 +539,14 @@ class V2Panel:
                            fill=ui.C_PREDATOR, font=(self.font_family, 11, "bold"))
         if w.storm():
             self._item(("storm",), "rectangle", (0, 0, vw, 6), fill="#5d6d7e", outline="")
+        for key in top_items:
+            item = self._map_pool.get(key)
+            if item is not None:
+                c.tag_raise(item)
         # drop items that are no longer visible
         for key in list(self._map_pool):
             if key not in self._map_used:
                 c.delete(self._map_pool.pop(key))
-        key = ("org", getattr(w, "selected", 0))
-        if key in self._map_pool:
-            c.tag_raise(self._map_pool.get(key))
         if hasattr(self, "lbl_zoom"):
             self.lbl_zoom.config(text=ui.LRM + "%d%%" % cam.percent() + ui.LRM)
             if self.follow_var.get() != cam.follow:
@@ -521,6 +579,34 @@ class V2Panel:
         if recent < before * 0.85:
             return "رو به بدتر شدن", "Bad.TLabel"
         return "تقریباً ثابت", "Warn.TLabel"
+
+    def _update_all_org_stats(self, r):
+        if not hasattr(self, "v2_all_cells"):
+            return
+        rows = r.org_stats_table() if hasattr(r, "org_stats_table") else []
+        for oi in range(3):
+            if oi >= len(rows):
+                for key, _ in self.v2_all_rows:
+                    self.v2_all_cells[(key, oi)].config(text="—")
+                continue
+            d = rows[oi]
+            vals = {
+                "energy": ui.num(d["energy"], 1) + ("" if d["alive"] else " (مرده)"),
+                "age": ui.integer(d["age"]),
+                "life": ui.integer(d["life"]),
+                "deaths": ui.integer(d["deaths"]),
+                "neurons": ui.integer(d["neurons"]),
+                "pred_err": ui.num(d["pred_err"], 4),
+                "eat": ui.integer(d["eat"]),
+                "emit": ui.integer(d["emit"]),
+                "eat_shared": ui.integer(d["eat_shared"]),
+                "together_eat": ui.integer(d["together_eat"]),
+                "group_blocked_predator": ui.integer(d["group_blocked_predator"]),
+            }
+            for key, _ in self.v2_all_rows:
+                self.v2_all_cells[(key, oi)].config(text=ui.LRM + str(vals[key]) + ui.LRM)
+            self.v2_all_headers[oi].config(
+                text=("▶ " if oi == int(getattr(r, "selected", 0)) else "") + "موجود %d" % (oi + 1))
 
     def update_v2_panel(self):
         r = self._v2()
@@ -557,6 +643,7 @@ class V2Panel:
             if self.v2_org_combo.get() != want:
                 self.v2_org_combo.set(want)
         self.v2_growth_line.config(text=self.v2_growth_text(r.growth_events))
+        self._update_all_org_stats(r)
         g.set("memory", ui.integer(st["episodic"]) if st["episodic_on"] else "خاموش")
         if bool(self.v2_memory_var.get()) != st["episodic_on"]:
             self.v2_memory_var.set(st["episodic_on"])

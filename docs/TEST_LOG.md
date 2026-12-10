@@ -1,3 +1,9 @@
+## 2.0.0-alpha.13 (no stones/wood, visible organisms, all-org stats, 4 predators)
+
+`xvfb-run -a python3 -m unittest discover -s tests -t .` — Ran 291 tests, OK
+
+New tests in `tests/test_v2_alpha13.py`: no stones/wood at any level, old save cleaned + blocked-neighbour obs slots zero, predators 2 -> 4 (also on load), per-organism counters/table, user lvl4 brain loads and runs.
+
 ## 2.0.0-alpha.12 (three organisms + communication)
 
 New tests in `tests/test_v2_multi_org.py`: three-organism step, hearing inputs, shared food rule, group predator rule, together-eating pleasure, bio removed / bio file rejected, old brain zero-pad logits identical.
